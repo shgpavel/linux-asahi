@@ -844,7 +844,7 @@
 			#iommu-cells = <1>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1232 IRQ_TYPE_LEVEL_HIGH>;
-			power-domains = <&ps_apcie_gp>;
+			power-domains = <&ps_apcie_phy_sw>;
 		};
 
 		pcie1_dart: iommu@491000000 {
@@ -853,7 +853,7 @@
 			#iommu-cells = <1>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1236 IRQ_TYPE_LEVEL_HIGH>;
-			power-domains = <&ps_apcie_gp>;
+			power-domains = <&ps_apcie_phy_sw>;
 
 			status = "disabled";
 		};
@@ -864,7 +864,7 @@
 			#iommu-cells = <1>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1250 IRQ_TYPE_LEVEL_HIGH>;
-			power-domains = <&ps_apcie_gp>;
+			power-domains = <&ps_apcie_phy_sw>;
 
 			status = "disabled";
 		};
@@ -891,11 +891,11 @@
 			device_type = "pci";
 			compatible = "apple,t8132-pcie", "apple,t6020-pcie";
 
-			reg = <0x1c 0xb0000000 0x0 0x1000000>,	/* config */
+			reg = <0x1c 0xb0000000 0x0 0x10000000>,	/* config */
 			      <0x4 0x94000000 0x0 0x4000>,	/* rc */
-			      <0x4 0x90028000 0x0 0x4000>,	/* port0 */
-			      <0x4 0x91028000 0x0 0x4000>,	/* port1 */
-			      <0x4 0x92028000 0x0 0x4000>,	/* port2 */
+			      <0x4 0x90028000 0x0 0x8000>,	/* port0 */
+			      <0x4 0x91028000 0x0 0x8000>,	/* port1 */
+			      <0x4 0x92028000 0x0 0x8000>,	/* port2 */
 			      <0x4 0x97020000 0x0 0x4000>,	/* phy0 */
 			      <0x4 0x97024000 0x0 0x4000>,	/* phy1 */
 			      <0x4 0x97028000 0x0 0x4000>;	/* phy2 */
@@ -919,7 +919,7 @@
 			msi-controller;
 			msi-parent = <&pcie0>;
 			msi-ranges = <&aic AIC_IRQ 1506 IRQ_TYPE_EDGE_RISING
-			              32>;
+			              96>;
 
 			iommu-map = <0x100 &pcie0_dart 0 1>,
 			            <0x200 &pcie1_dart 1 1>,
@@ -930,7 +930,7 @@
 			#address-cells = <3>;
 			#size-cells = <2>;
 
-			power-domains = <&ps_apcie_gp>;
+			power-domains = <&ps_apcie_phy_sw>;
 			pinctrl-0 = <&pcie_pins>;
 			pinctrl-names = "default";
 
