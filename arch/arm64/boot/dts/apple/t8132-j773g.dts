@@ -24,6 +24,40 @@
 };
 
 /*
+ * The front USB-C ports hang off an onboard USB 3 hub on the third
+ * controller, with no Type-C controller in between.
+ */
+&pinctrl_ap {
+	/*
+	 * iBoot leaves the hub in reset. It loads its firmware from a flash
+	 * shared with spi3 when it leaves reset with the flash enabled.
+	 */
+	usb_hub_oe-hog {
+		gpio-hog;
+		gpios = <101 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "usb-hub-flash-oe";
+	};
+
+	usb_hub_rst-hog {
+		gpio-hog;
+		gpios = <198 GPIO_ACTIVE_LOW>;
+		output-low;
+		line-name = "usb-hub-rst";
+	};
+};
+
+&atcphy2 {
+	apple,fixed-mode = "usb3";
+};
+
+&dwc3_2 {
+	dr_mode = "host";
+	/delete-property/ usb-role-switch;
+	/delete-property/ role-switch-default-mode;
+};
+
+/*
  * Keep the power-domains used for the HDMI port on.
  */
 &framebuffer0 {
@@ -114,21 +148,6 @@
 	};
 };
 
-&atcphy2 {
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		port@1 {
-			reg = <1>;
-
-			atcphy2_usb3: endpoint {
-				remote-endpoint = <&dwc3_2_ss>;
-			};
-		};
-	};
-};
-
 &atcphy3 {
 	ports {
 		#address-cells = <1>;
@@ -147,21 +166,6 @@
 
 			atcphy3_usb3: endpoint {
 				remote-endpoint = <&dwc3_3_ss>;
-			};
-		};
-	};
-};
-
-&dwc3_2 {
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		port@1 {
-			reg = <1>;
-
-			dwc3_2_ss: endpoint {
-				remote-endpoint = <&atcphy2_usb3>;
 			};
 		};
 	};
