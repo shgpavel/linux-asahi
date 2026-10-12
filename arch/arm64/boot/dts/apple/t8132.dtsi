@@ -711,7 +711,7 @@
 			      <0x4 0x1228cd00 0x0 0x3200>;
 			reg-names = "dwc3-core", "dwc3-apple";
 			interrupt-parent = <&aic>;
-			interrupts = <AIC_IRQ 387 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts = <AIC_IRQ 1403 IRQ_TYPE_LEVEL_HIGH>;
 			dr_mode = "otg";
 			usb-role-switch;
 			role-switch-default-mode = "host";
