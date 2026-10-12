@@ -15,6 +15,16 @@ description:
 
 allOf:
   - $ref: snps,dwc3-common.yaml#
+  - if:
+      not:
+        required:
+          - dr_mode
+        properties:
+          dr_mode:
+            const: host
+    then:
+      required:
+        - usb-role-switch
 
 properties:
   compatible:
@@ -61,7 +71,6 @@ required:
   - iommus
   - resets
   - power-domains
-  - usb-role-switch
 
 unevaluatedProperties: false
 
