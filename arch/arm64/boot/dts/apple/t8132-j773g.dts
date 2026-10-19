@@ -100,6 +100,18 @@
 	            <0x200 &pcie2_dart 1 1>;
 };
 
+&dptxphy {
+	status = "okay";
+};
+
+&dcp {
+	apple,connector-type = "HDMI-A";
+	hdmi-hpd-gpios = <&pinctrl_aop 41 GPIO_ACTIVE_HIGH>;
+	phys = <&dptxphy>;
+	phy-names = "dp-phy";
+	apple,dptx-phy = <4>;
+};
+
 /*
  * Provide labels for the USB type C ports.
  */
