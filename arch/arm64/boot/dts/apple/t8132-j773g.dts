@@ -71,6 +71,10 @@
 
 /* PCIe Devices */
 
+&port00 {
+	pwren-gpios = <&smc_gpio 19 GPIO_ACTIVE_HIGH>;
+};
+
 &wifi0 {
 	brcm,board-type = "apple,sakhalin";
 };
