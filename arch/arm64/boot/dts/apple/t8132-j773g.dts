@@ -210,3 +210,6 @@
 		};
 	};
 };
+
+#include "hwmon-common.dtsi"
+#include "hwmon-mini.dtsi"
