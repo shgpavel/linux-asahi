@@ -12,6 +12,10 @@
 #define AGX_NR_WORK_CHANNELS	(AGX_NR_PRIORITIES * AGX_NR_STAGES)
 #define AGX_NR_CONTEXT_STATE	4
 #define AGX_NR_WINDOWS		19
+#define AGX_CURSOR_TAIL_MMIO	0xd60000
+#define AGX_CURSOR_DONE_MMIO	0xd64000
+#define AGX_CURSOR_CONTROL_DONE	0xc0
+#define AGX_CURSOR_CONTROL_TAIL	0x60
 
 enum agx_stage {
 	AGX_STAGE_TA,
@@ -23,6 +27,16 @@ enum agx_window_access {
 	AGX_WINDOW_RO,
 	AGX_WINDOW_RW,
 };
+
+static inline u32 agx_cursor_done(unsigned int prio, unsigned int stage)
+{
+	return stage * 0x40 + prio * 0x10;
+}
+
+static inline u32 agx_cursor_tail(unsigned int prio, unsigned int stage)
+{
+	return stage * 0x20 + prio * 8;
+}
 
 struct agx_window {
 	u64 phys;
@@ -156,6 +170,7 @@ struct agx_fw_ops {
 	int (*windows)(const struct agx_board *board, u64 base, struct agx_window *out);
 	void (*handoff)(void *page);
 	bool (*handoff_ready)(const void *page, u64 *receipt);
+	bool (*init_acked)(const void *status_a);
 	int (*graph)(const struct agx_board *board, const struct agx_graph_va *va,
 		     u32 entropy, const struct agx_graph_mem *mem);
 	void (*map_notify)(void *status_b, u64 state, u64 ring);

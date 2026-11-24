@@ -107,6 +107,13 @@ bool fw27_handoff_ready(const void *page, u64 *receipt)
 	return *receipt == FW27_HANDOFF_MAGIC;
 }
 
+bool fw27_init_acked(const void *status_a)
+{
+	const volatile __le32 *ack = status_a + offsetof(struct fw27_status_a, init_ack);
+
+	return le32_to_cpu(*ack) == 1;
+}
+
 static void fw27_root(struct fw27_root *r, const struct agx_graph_va *va)
 {
 	static const struct {
@@ -173,11 +180,12 @@ static void fw27_main(struct fw27_main *m, const struct agx_graph_va *va)
 	for (prio = 0; prio < AGX_NR_PRIORITIES; prio++) {
 		for (stage = 0; stage < AGX_NR_STAGES; stage++) {
 			i = prio * AGX_NR_STAGES + stage;
-			fw27_channel(&m->work[i], va, stage * 0x40 + prio * 0x10,
-				     stage * 0x20 + prio * 8, va->work_ring[i]);
+			fw27_channel(&m->work[i], va, agx_cursor_done(prio, stage),
+				     agx_cursor_tail(prio, stage), va->work_ring[i]);
 		}
 	}
-	fw27_channel(&m->control, va, 0xc0, 0x60, va->control_ring);
+	fw27_channel(&m->control, va, AGX_CURSOR_CONTROL_DONE, AGX_CURSOR_CONTROL_TAIL,
+		     va->control_ring);
 	fw27_pair(&m->event, va->event_state, va->event_ring);
 	fw27_pair(&m->log, va->log_state, va->log_ring);
 	fw27_pair(&m->trace, va->trace_state, va->trace_ring);

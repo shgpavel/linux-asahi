@@ -15,11 +15,10 @@
 #define AGX_SGX_BOOT_ENABLE1	0x1000108
 #define AGX_SGX_BOOT_MODE	0xd06030
 #define AGX_SGX_BOOT_MODE_VALUE	6
-#define AGX_EP_FIRMWARE		0x20
-#define AGX_EP_DOORBELL		0x21
 #define AGX_NR_EPS		256
 #define AGX_SHOWN_WORDS		8
 #define AGX_SETTLE_MS		500
+#define AGX_STATUS_WORDS	8
 
 static void agx_rtkit_crashed(void *cookie, const void *log, size_t size)
 {
@@ -128,6 +127,16 @@ static void agx_observe(struct agx_device *adev)
 	dev_info(adev->dev, "ASC control %#x status %#x; handoff +8 %#llx%s\n",
 		 readl(adev->asc + AGX_ASC_CPU_CONTROL), readl(adev->asc + AGX_ASC_CPU_STATUS),
 		 receipt, ready ? ", the firmware's receipt" : "");
+	if (adev->status_a) {
+		const volatile __le32 *a = adev->status_a;
+		u32 w[AGX_STATUS_WORDS];
+		int i;
+
+		for (i = 0; i < AGX_STATUS_WORDS; i++)
+			w[i] = le32_to_cpu(a[i]);
+		dev_info(adev->dev, "status A: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+			 w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+	}
 	agx_observe_region(adev, AGX_REGION_HANDOFF);
 	agx_observe_region(adev, AGX_REGION_TTBS);
 	agx_observe_region(adev, AGX_REGION_L2);
@@ -143,7 +152,7 @@ static int agx_wedge(struct agx_device *adev, const char *step, int err)
 	return 0;
 }
 
-int agx_boot(struct agx_device *adev)
+int agx_boot(struct agx_device *adev, enum agx_stop stop)
 {
 	struct device *dev = adev->dev;
 	struct resource *h = &adev->region[AGX_REGION_HANDOFF];
@@ -185,9 +194,16 @@ int agx_boot(struct agx_device *adev)
 
 	dev_info(dev, "transport up in %lld ms\n", ktime_ms_delta(ktime_get(), start));
 	agx_log_endpoints(adev);
+
+	if (stop == AGX_STOP_INIT) {
+		ret = agx_init(adev);
+		if (ret)
+			return agx_wedge(adev, "init", ret);
+	}
+
 	msleep(AGX_SETTLE_MS);
 	agx_observe(adev);
-	dev_info(dev, "milestone transport reached, %d firmware messages; stopping here\n",
-		 atomic_read(&adev->messages));
+	dev_info(dev, "milestone %s reached, %d firmware messages; stopping here\n",
+		 stop == AGX_STOP_INIT ? "init" : "transport", atomic_read(&adev->messages));
 	return 0;
 }

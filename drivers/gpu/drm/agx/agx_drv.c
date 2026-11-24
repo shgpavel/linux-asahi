@@ -19,7 +19,13 @@
 
 static char *stop_at = "probe";
 module_param(stop_at, charp, 0444);
-MODULE_PARM_DESC(stop_at, "probe: identify the GPU only; transport: start the firmware and stop after RTKit");
+MODULE_PARM_DESC(stop_at, "probe: identify the GPU only; transport: start the firmware and stop after RTKit; init: also send the init graph");
+
+static const char * const agx_stop_names[] = {
+	[AGX_STOP_PROBE] = "probe",
+	[AGX_STOP_TRANSPORT] = "transport",
+	[AGX_STOP_INIT] = "init",
+};
 
 const char * const agx_region_names[AGX_NR_REGIONS] = {
 	[AGX_REGION_TTBS] = "ttbs",
@@ -67,7 +73,7 @@ static int agx_probe(struct platform_device *pdev)
 	struct resource *asc, *sgx;
 	const char *reason;
 	u32 control, status, id;
-	bool start;
+	int stop;
 	int ret;
 
 	adev = devm_kzalloc(dev, sizeof(*adev), GFP_KERNEL);
@@ -117,15 +123,15 @@ static int agx_probe(struct platform_device *pdev)
 	if (!id || id == U32_MAX)
 		return dev_err_probe(dev, -ENODEV, "invalid GPU ID %#x\n", id);
 
-	start = sysfs_streq(stop_at, "transport");
-	if (!start && !sysfs_streq(stop_at, "probe"))
+	stop = sysfs_match_string(agx_stop_names, stop_at);
+	if (stop < 0)
 		return dev_err_probe(dev, -EINVAL, "unknown stop_at %s\n", stop_at);
 
 	dev_info(dev, "GPU %#x, ASC control %#x status %#x, firmware %s, %u states up to %u MHz; %s\n",
 		 id, control, status, adev->fw->name, adev->board.nr_states,
 		 adev->board.freq_high[agx_board_top_state(&adev->board)],
-		 start ? "starting" : "not started");
-	return start ? agx_boot(adev) : 0;
+		 stop == AGX_STOP_PROBE ? "not started" : "starting");
+	return stop == AGX_STOP_PROBE ? 0 : agx_boot(adev, stop);
 }
 
 static const struct of_device_id agx_of_match[] = {
