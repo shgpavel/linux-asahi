@@ -19,12 +19,26 @@
 
 static char *stop_at = "probe";
 module_param(stop_at, charp, 0444);
-MODULE_PARM_DESC(stop_at, "probe: identify the GPU only; transport: start the firmware and stop after RTKit; init: also send the init graph");
+MODULE_PARM_DESC(stop_at, "probe: identify the GPU only; transport: start the firmware and stop after RTKit; init: also send the init graph; control: also the opening controls; flist, barrier: the first registration and barrier");
 
-static const char * const agx_stop_names[] = {
+static unsigned int boot_delay_ms;
+module_param(boot_delay_ms, uint, 0444);
+MODULE_PARM_DESC(boot_delay_ms, "start the firmware this long after probe, from a worker");
+
+static void agx_boot_work(struct work_struct *work)
+{
+	struct agx_device *adev = container_of(to_delayed_work(work), struct agx_device, boot_work);
+
+	agx_boot(adev, adev->stop);
+}
+
+const char * const agx_stop_names[AGX_NR_STOPS] = {
 	[AGX_STOP_PROBE] = "probe",
 	[AGX_STOP_TRANSPORT] = "transport",
 	[AGX_STOP_INIT] = "init",
+	[AGX_STOP_CONTROL] = "control",
+	[AGX_STOP_FLIST] = "flist",
+	[AGX_STOP_BARRIER] = "barrier",
 };
 
 const char * const agx_region_names[AGX_NR_REGIONS] = {
@@ -131,7 +145,14 @@ static int agx_probe(struct platform_device *pdev)
 		 id, control, status, adev->fw->name, adev->board.nr_states,
 		 adev->board.freq_high[agx_board_top_state(&adev->board)],
 		 stop == AGX_STOP_PROBE ? "not started" : "starting");
-	return stop == AGX_STOP_PROBE ? 0 : agx_boot(adev, stop);
+	if (stop == AGX_STOP_PROBE)
+		return 0;
+	if (!boot_delay_ms)
+		return agx_boot(adev, stop);
+	adev->stop = stop;
+	INIT_DELAYED_WORK(&adev->boot_work, agx_boot_work);
+	schedule_delayed_work(&adev->boot_work, msecs_to_jiffies(boot_delay_ms));
+	return 0;
 }
 
 static const struct of_device_id agx_of_match[] = {

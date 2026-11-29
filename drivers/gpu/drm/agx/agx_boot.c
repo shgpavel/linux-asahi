@@ -7,9 +7,12 @@
 #include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/soc/apple/rtkit.h>
+#include <linux/string.h>
+#include <linux/unaligned.h>
 
 #include "agx_device.h"
 #include "agx_fw.h"
+#include "agx_uat.h"
 
 #define AGX_SGX_BOOT_ENABLE0	0x1000104
 #define AGX_SGX_BOOT_ENABLE1	0x1000108
@@ -19,6 +22,38 @@
 #define AGX_SHOWN_WORDS		8
 #define AGX_SETTLE_MS		500
 #define AGX_STATUS_WORDS	8
+#define AGX_CRASH_HEADER	0x20
+#define AGX_CRASH_SECTION	0x10
+#define AGX_CRASH_LINE		16
+#define AGX_CRASH_LINES		256
+#define AGX_FW_VA_BASE		0xfffffc0000000000ULL
+#define AGX_ROOT_ENTRIES	64
+#define AGX_TABLE_ENTRIES	2048
+
+static void agx_dump_crashlog(struct agx_device *adev, const u8 *log, size_t size)
+{
+	size_t off = AGX_CRASH_HEADER, i, lines = 0;
+
+	while (off + AGX_CRASH_SECTION <= size && lines < AGX_CRASH_LINES) {
+		u32 fourcc = get_unaligned_le32(log + off);
+		u32 len = get_unaligned_le32(log + off + 12);
+
+		if (len < AGX_CRASH_SECTION || len > size - off)
+			break;
+		dev_info(adev->dev, "crash log %c%c%c%c at %#zx, %u bytes\n", fourcc >> 24,
+			 (fourcc >> 16) & 0xff, (fourcc >> 8) & 0xff, fourcc & 0xff, off, len);
+		for (i = AGX_CRASH_SECTION; i < len && lines < AGX_CRASH_LINES; i += AGX_CRASH_LINE) {
+			size_t n = min_t(size_t, AGX_CRASH_LINE, len - i);
+
+			if (!memchr_inv(log + off + i, 0, n))
+				continue;
+			dev_info(adev->dev, "  +%#05zx: %*ph\n", i - AGX_CRASH_SECTION, (int)n,
+				 log + off + i);
+			lines++;
+		}
+		off += len;
+	}
+}
 
 static void agx_rtkit_crashed(void *cookie, const void *log, size_t size)
 {
@@ -26,6 +61,8 @@ static void agx_rtkit_crashed(void *cookie, const void *log, size_t size)
 
 	WRITE_ONCE(adev->crashed, true);
 	dev_err(adev->dev, "GPU firmware crashed, %zu-byte crash log\n", size);
+	if (log)
+		agx_dump_crashlog(adev, log, size);
 }
 
 static void agx_rtkit_message(void *cookie, u8 ep, u64 msg)
@@ -118,6 +155,45 @@ static void agx_observe_region(struct agx_device *adev, enum agx_region region)
 		memunmap((void *)map);
 }
 
+static const u64 *agx_pt_table(struct resource *r, const u64 *pt, u64 entry)
+{
+	u64 pa = entry & AGX_PTE_ADDR;
+
+	if ((entry & AGX_PTE_VALID) != AGX_PTE_VALID || pa < r->start || pa > r->end)
+		return NULL;
+	return pt + (pa - r->start) / sizeof(u64);
+}
+
+static void agx_log_fw_text(struct agx_device *adev)
+{
+	struct resource *r = &adev->region[AGX_REGION_PAGETABLES];
+	u64 text = adev->region[AGX_REGION_FW_TEXT].start;
+	const u64 *pt, *l2, *l3;
+	int i, j, k;
+
+	pt = memremap(r->start, resource_size(r), MEMREMAP_WC);
+	if (!pt)
+		return;
+	for (i = 0; i < AGX_ROOT_ENTRIES; i++) {
+		l2 = agx_pt_table(r, pt, READ_ONCE(pt[i]));
+		for (j = 0; l2 && j < AGX_TABLE_ENTRIES; j++) {
+			l3 = agx_pt_table(r, pt, READ_ONCE(l2[j]));
+			for (k = 0; l3 && k < AGX_TABLE_ENTRIES; k++) {
+				u64 e = READ_ONCE(l3[k]);
+
+				if ((e & AGX_PTE_VALID) == AGX_PTE_VALID && (e & AGX_PTE_ADDR) == text) {
+					dev_info(adev->dev, "firmware text at VA %#llx\n",
+						 AGX_FW_VA_BASE + ((u64)i << 36) + ((u64)j << 25) +
+						 ((u64)k << 14));
+					memunmap((void *)pt);
+					return;
+				}
+			}
+		}
+	}
+	memunmap((void *)pt);
+}
+
 static void agx_observe(struct agx_device *adev)
 {
 	u64 receipt;
@@ -141,6 +217,7 @@ static void agx_observe(struct agx_device *adev)
 	agx_observe_region(adev, AGX_REGION_TTBS);
 	agx_observe_region(adev, AGX_REGION_L2);
 	agx_observe_region(adev, AGX_REGION_PAGETABLES);
+	agx_log_fw_text(adev);
 }
 
 static int agx_wedge(struct agx_device *adev, const char *step, int err)
@@ -195,15 +272,30 @@ int agx_boot(struct agx_device *adev, enum agx_stop stop)
 	dev_info(dev, "transport up in %lld ms\n", ktime_ms_delta(ktime_get(), start));
 	agx_log_endpoints(adev);
 
-	if (stop == AGX_STOP_INIT) {
+	if (stop >= AGX_STOP_INIT) {
 		ret = agx_init(adev);
 		if (ret)
 			return agx_wedge(adev, "init", ret);
+	}
+	if (stop >= AGX_STOP_CONTROL) {
+		ret = agx_control(adev);
+		if (ret)
+			return agx_wedge(adev, "control", ret);
+	}
+	if (stop >= AGX_STOP_FLIST) {
+		ret = agx_flist(adev);
+		if (ret)
+			return agx_wedge(adev, "flist", ret);
+	}
+	if (stop >= AGX_STOP_BARRIER) {
+		ret = agx_barrier(adev);
+		if (ret)
+			return agx_wedge(adev, "barrier", ret);
 	}
 
 	msleep(AGX_SETTLE_MS);
 	agx_observe(adev);
 	dev_info(dev, "milestone %s reached, %d firmware messages; stopping here\n",
-		 stop == AGX_STOP_INIT ? "init" : "transport", atomic_read(&adev->messages));
+		 agx_stop_names[stop], atomic_read(&adev->messages));
 	return 0;
 }

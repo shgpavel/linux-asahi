@@ -114,6 +114,21 @@ bool fw27_init_acked(const void *status_a)
 	return le32_to_cpu(*ack) == 1;
 }
 
+void fw27_status_clear(void *status_a)
+{
+	volatile __le32 *a = status_a;
+
+	a[offsetof(struct fw27_status_a, clear_10) / 4] = 0;
+	a[offsetof(struct fw27_status_a, clear_18) / 4] = 0;
+}
+
+u32 fw27_flist_cursor(const void *flist)
+{
+	const volatile __le32 *c = flist + offsetof(struct fw27_flist, cursor);
+
+	return le32_to_cpu(*c);
+}
+
 static void fw27_root(struct fw27_root *r, const struct agx_graph_va *va)
 {
 	static const struct {
