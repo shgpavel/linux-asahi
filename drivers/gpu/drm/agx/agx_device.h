@@ -6,8 +6,10 @@
 #include <linux/bits.h>
 #include <linux/ioport.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 
 #include "agx_board.h"
+#include "agx_fw.h"
 #include "agx_uat.h"
 
 #define AGX_ASC_CPU_CONTROL	0x44
@@ -35,6 +37,17 @@ enum agx_stop {
 	AGX_STOP_PROBE,
 	AGX_STOP_TRANSPORT,
 	AGX_STOP_INIT,
+	AGX_STOP_CONTROL,
+	AGX_STOP_FLIST,
+	AGX_STOP_BARRIER,
+	AGX_NR_STOPS,
+};
+
+enum agx_arena {
+	AGX_ARENA_RO,
+	AGX_ARENA_RW,
+	AGX_ARENA_PRIV,
+	AGX_NR_ARENAS,
 };
 
 struct agx_device {
@@ -51,15 +64,31 @@ struct agx_device {
 	struct agx_space fw_space;
 	struct agx_space ctx_low;
 	struct agx_space ctx_high;
+	struct agx_space ctx1_low;
+	struct agx_space ctx1_high;
+	u64 arena[AGX_NR_ARENAS];
 	void *status_a;
+	void *status_b;
+	void *control_ring;
+	void *work_ring[AGX_NR_WORK_CHANNELS];
+	void *flist;
+	void *aux;
+	void *boot_pointers;
+	u64 boot_queue;
 	atomic_t messages;
+	struct delayed_work boot_work;
+	enum agx_stop stop;
 	bool crashed;
 	bool wedged;
 };
 
 extern const char * const agx_region_names[AGX_NR_REGIONS];
+extern const char * const agx_stop_names[AGX_NR_STOPS];
 
 int agx_boot(struct agx_device *adev, enum agx_stop stop);
 int agx_init(struct agx_device *adev);
+int agx_control(struct agx_device *adev);
+int agx_flist(struct agx_device *adev);
+int agx_barrier(struct agx_device *adev);
 
 #endif

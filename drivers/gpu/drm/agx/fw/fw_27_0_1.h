@@ -993,6 +993,9 @@ int fw27_windows(const struct agx_board *board, u64 base, struct agx_window *out
 void fw27_handoff(void *page);
 bool fw27_handoff_ready(const void *page, u64 *receipt);
 bool fw27_init_acked(const void *status_a);
+void fw27_status_clear(void *status_a);
+u32 fw27_flist_cursor(const void *flist);
+u32 fw27_queue_read(const void *pointers);
 int fw27_graph(const struct agx_board *board, const struct agx_graph_va *va, u32 entropy,
 	       const struct agx_graph_mem *mem);
 void fw27_map_notify(void *status_b, u64 state, u64 ring);

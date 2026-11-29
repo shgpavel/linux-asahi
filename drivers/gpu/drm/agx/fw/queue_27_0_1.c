@@ -50,6 +50,13 @@ void fw27_queue_pointers(void *out, u32 capacity, u32 write)
 	p->capacity = cpu_to_le32(capacity);
 }
 
+u32 fw27_queue_read(const void *pointers)
+{
+	const volatile __le32 *r = pointers + offsetof(struct fw27_queue_pointers, read);
+
+	return le32_to_cpu(*r);
+}
+
 void fw27_queue_context(void *out)
 {
 	struct fw27_queue_context *c = out;

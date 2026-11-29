@@ -31,6 +31,24 @@
 #define AGX_SHARED_GPU		0x7000280000ULL
 #define AGX_DMA_BITS		42
 #define AGX_INIT_TIMEOUT_MS	3000
+#define AGX_ASID(n)		((u64)(n) << 48)
+#define AGX_DIRECTORY		0x7000000000ULL
+#define AGX_DIRECTORY_SIZE	0x400000
+#define AGX_OPERAND_TABLE	0x7000408000ULL
+#define AGX_OPERAND_TABLE_SIZE	0x10000
+#define AGX_OPERAND_BASE	0x7000420000ULL
+#define AGX_OPERAND_GROUPS	20
+#define AGX_OPERAND_GROUP	512
+#define AGX_OPERAND_STRIDE	0x208000
+#define AGX_OPERAND_GROUP_SIZE	0x200000
+#define AGX_OPERAND_PAGE	0x1000
+#define AGX_CONTROL_SETTLE_MS	100
+#define AGX_CONTROL_TIMEOUT_MS	3000
+#define AGX_BOOT_RING_ENTRIES	0x500
+#define AGX_BOOT_ITEMS		2
+#define AGX_BOOT_TAG		1
+#define AGX_BOOT_UUID		1
+#define AGX_STEP_TIMEOUT_MS	3000
 
 struct agx_extent {
 	u64 va;
@@ -61,9 +79,13 @@ static const struct agx_extent agx_low_pools[] = {
 	{ 0x7000158000ULL, 0x94000 }, { 0x70001f0000ULL, 0x84000 },
 };
 
-struct agx_arena {
-	u64 next;
+static const struct {
+	u64 base;
 	u64 prot;
+} agx_arenas[AGX_NR_ARENAS] = {
+	[AGX_ARENA_RO] = { AGX_RO_ARENA, AGX_PROT_FW_SHARED_RO },
+	[AGX_ARENA_RW] = { AGX_RW_ARENA, AGX_PROT_FW_SHARED_RW },
+	[AGX_ARENA_PRIV] = { AGX_PRIV_ARENA, AGX_PROT_FW_PRIV_RW },
 };
 
 static void *agx_table_alloc(void *ctx, u64 *pa)
@@ -103,15 +125,16 @@ static int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, si
 	return agx_space_map(s, va, phys, ALIGN(size, AGX_UAT_PAGE), prot);
 }
 
-static int agx_place(struct agx_device *adev, struct agx_arena *a, size_t size, void **cpu, u64 *va)
+static int agx_place(struct agx_device *adev, enum agx_arena a, size_t size, void **cpu, u64 *va)
 {
 	int ret;
 
-	ret = agx_alloc_at(adev, &adev->fw_space, a->next, size, a->prot, cpu, NULL);
+	ret = agx_alloc_at(adev, &adev->fw_space, adev->arena[a], size, agx_arenas[a].prot, cpu,
+			   NULL);
 	if (ret)
 		return ret;
-	*va = a->next;
-	a->next += ALIGN(size, AGX_UAT_PAGE) + AGX_UAT_PAGE;
+	*va = adev->arena[a];
+	adev->arena[a] += ALIGN(size, AGX_UAT_PAGE) + AGX_UAT_PAGE;
 	return 0;
 }
 
@@ -216,9 +239,6 @@ static int agx_map_windows(struct agx_device *adev, const struct agx_window *win
 static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 {
 	const struct agx_fw_sizes *s = adev->fw->sizes;
-	struct agx_arena ro = { AGX_RO_ARENA, AGX_PROT_FW_SHARED_RO };
-	struct agx_arena rw = { AGX_RW_ARENA, AGX_PROT_FW_SHARED_RW };
-	struct agx_arena priv = { AGX_PRIV_ARENA, AGX_PROT_FW_PRIV_RW };
 	struct agx_window windows[AGX_NR_WINDOWS];
 	struct agx_graph_mem mem;
 	u64 phys = adev->board.sgx_base;
@@ -226,39 +246,40 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	int i, ret;
 
 	memset(va, 0, sizeof(*va));
-	ret = agx_place(adev, &ro, s->root, &mem.root, &va->root) ?:
-	      agx_place(adev, &ro, AGX_UAT_PAGE, &unused, &va->region_a) ?:
-	      agx_place(adev, &ro, s->region_c, &mem.region_c, &va->region_c) ?:
-	      agx_place(adev, &rw, s->status_a, &mem.status_a, &va->status_a) ?:
-	      agx_place(adev, &rw, s->status_b, &mem.status_b, &va->status_b) ?:
-	      agx_place(adev, &rw, s->extra0, &mem.extra0, &va->extra0) ?:
-	      agx_place(adev, &rw, AGX_UAT_PAGE, &unused, &va->extra1) ?:
-	      agx_place(adev, &rw, AGX_UAT_PAGE, &unused, &va->event_state) ?:
-	      agx_place(adev, &rw, AGX_UAT_PAGE, &unused, &va->log_state) ?:
-	      agx_place(adev, &rw, AGX_UAT_PAGE, &unused, &va->trace_state) ?:
-	      agx_place(adev, &rw, AGX_UAT_PAGE, &unused, &va->stats_state) ?:
-	      agx_place(adev, &rw, 0x8000, &unused, &va->event_ring) ?:
-	      agx_place(adev, &rw, 0x2c000, &unused, &va->log_ring) ?:
-	      agx_place(adev, &rw, 0xc000, &unused, &va->trace_ring) ?:
-	      agx_place(adev, &rw, 0x8000, &unused, &va->stats_ring) ?:
-	      agx_place(adev, &rw, 0x7c000, &unused, &va->channel15) ?:
-	      agx_place(adev, &rw, AGX_UAT_PAGE, &unused, &va->timestamps) ?:
-	      agx_place(adev, &priv, s->main, &mem.main, &va->main) ?:
-	      agx_place(adev, &priv, s->hwdata, &mem.hwdata, &va->hwdata) ?:
-	      agx_place(adev, &priv, s->power, &mem.power, &va->power) ?:
-	      agx_place(adev, &priv, AGX_UAT_PAGE, &unused, &va->pipe) ?:
-	      agx_place(adev, &priv, s->control_ring, &mem.control_ring, &va->control_ring) ?:
-	      agx_place(adev, &priv, AGX_UAT_PAGE, &unused, &va->power_aux) ?:
-	      agx_place(adev, &priv, AGX_UAT_PAGE, &unused, &va->region_2c8);
+	ret = agx_place(adev, AGX_ARENA_RO, s->root, &mem.root, &va->root) ?:
+	      agx_place(adev, AGX_ARENA_RO, AGX_UAT_PAGE, &unused, &va->region_a) ?:
+	      agx_place(adev, AGX_ARENA_RO, s->region_c, &mem.region_c, &va->region_c) ?:
+	      agx_place(adev, AGX_ARENA_RW, s->status_a, &mem.status_a, &va->status_a) ?:
+	      agx_place(adev, AGX_ARENA_RW, s->status_b, &mem.status_b, &va->status_b) ?:
+	      agx_place(adev, AGX_ARENA_RW, s->extra0, &mem.extra0, &va->extra0) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->extra1) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->event_state) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->log_state) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->trace_state) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->stats_state) ?:
+	      agx_place(adev, AGX_ARENA_RW, 0x8000, &unused, &va->event_ring) ?:
+	      agx_place(adev, AGX_ARENA_RW, 0x2c000, &unused, &va->log_ring) ?:
+	      agx_place(adev, AGX_ARENA_RW, 0xc000, &unused, &va->trace_ring) ?:
+	      agx_place(adev, AGX_ARENA_RW, 0x8000, &unused, &va->stats_ring) ?:
+	      agx_place(adev, AGX_ARENA_RW, 0x7c000, &unused, &va->channel15) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->timestamps) ?:
+	      agx_place(adev, AGX_ARENA_PRIV, s->main, &mem.main, &va->main) ?:
+	      agx_place(adev, AGX_ARENA_PRIV, s->hwdata, &mem.hwdata, &va->hwdata) ?:
+	      agx_place(adev, AGX_ARENA_PRIV, s->power, &mem.power, &va->power) ?:
+	      agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &unused, &va->pipe) ?:
+	      agx_place(adev, AGX_ARENA_PRIV, s->control_ring, &mem.control_ring, &va->control_ring) ?:
+	      agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &unused, &va->power_aux) ?:
+	      agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &unused, &va->region_2c8);
 	if (ret)
 		return ret;
 	for (i = 0; i < ARRAY_SIZE(va->stats); i++) {
-		ret = agx_place(adev, &priv, AGX_UAT_PAGE, &unused, &va->stats[i]);
+		ret = agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &unused, &va->stats[i]);
 		if (ret)
 			return ret;
 	}
 	for (i = 0; i < AGX_NR_WORK_CHANNELS; i++) {
-		ret = agx_place(adev, &priv, AGX_UAT_PAGE, &unused, &va->work_ring[i]);
+		ret = agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &adev->work_ring[i],
+				&va->work_ring[i]);
 		if (ret)
 			return ret;
 	}
@@ -287,7 +308,40 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	if (ret)
 		return ret;
 	adev->status_a = mem.status_a;
+	adev->status_b = mem.status_b;
+	adev->control_ring = mem.control_ring;
 	return 0;
+}
+
+static int agx_build_boot_queue(struct agx_device *adev)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	struct agx_queue_va q = { .uuid = AGX_BOOT_UUID };
+	struct agx_wait w = { .stamp_self = 1, .uuid = AGX_BOOT_UUID };
+	void *queue, *ring, *jobs, *context, *item, *unused;
+	u64 item_va;
+	__le64 *items;
+	int i, ret;
+
+	ret = agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &queue, &adev->boot_queue) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &adev->boot_pointers, &q.pointers) ?:
+	      agx_place(adev, AGX_ARENA_PRIV, AGX_BOOT_RING_ENTRIES * sizeof(u64), &ring, &q.ring) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &jobs, &q.jobs) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &context, &q.context) ?:
+	      agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &item, &item_va) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &w.stamp);
+	if (ret)
+		return ret;
+	q.private = adev->boot_queue + adev->fw->sizes->queue;
+
+	ops->queue_pointers(adev->boot_pointers, AGX_BOOT_RING_ENTRIES, AGX_BOOT_ITEMS);
+	ops->queue_jobs(jobs, q.jobs);
+	ops->queue_context(context);
+	(ops->barrier)(item, &w);
+	items = ring;
+	for (i = 0; i < AGX_BOOT_ITEMS; i++)
+		items[i] = cpu_to_le64(item_va);
+	return ops->queue(queue, &q);
 }
 
 static int agx_build_context0(struct agx_device *adev, u64 slot_pa, u64 shared_pa)
@@ -355,17 +409,20 @@ int agx_init(struct agx_device *adev)
 	struct agx_graph_va va;
 	u64 slot_pa = 0, shared_pa = 0;
 	ktime_t start;
-	int ret;
+	int i, ret;
 
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(AGX_DMA_BITS));
 	if (ret)
 		return ret;
 	adev->uat.alloc = agx_table_alloc;
 	adev->uat.ctx = adev;
+	for (i = 0; i < AGX_NR_ARENAS; i++)
+		adev->arena[i] = agx_arenas[i].base;
 
 	ret = agx_borrow_l2(adev) ?:
 	      agx_map_positional(adev, &slot_pa, &shared_pa) ?:
 	      agx_build_graph(adev, &va) ?:
+	      agx_build_boot_queue(adev) ?:
 	      agx_build_context0(adev, slot_pa, shared_pa) ?:
 	      agx_reset_cursors(adev);
 	if (ret)
@@ -393,6 +450,201 @@ int agx_init(struct agx_device *adev)
 		usleep_range(500, 1000);
 	}
 	dev_info(dev, "firmware accepted the init graph in %lld ms\n",
+		 ktime_ms_delta(ktime_get(), start));
+	return 0;
+}
+
+static u64 agx_operand_page(unsigned int i)
+{
+	return AGX_OPERAND_BASE + (u64)(i / AGX_OPERAND_GROUP) * AGX_OPERAND_STRIDE +
+	       (u64)(i % AGX_OPERAND_GROUP) * AGX_OPERAND_PAGE;
+}
+
+static int agx_build_context1(struct agx_device *adev)
+{
+	struct resource *r = &adev->region[AGX_REGION_TTBS];
+	__le64 *ttbs, *dir;
+	unsigned int i;
+	int ret;
+
+	ret = agx_space_new(&adev->uat, &adev->ctx1_low, 0, AGX_UAT_TOP_LEVEL) ?:
+	      agx_space_new(&adev->uat, &adev->ctx1_high, 0, AGX_UAT_TOP_LEVEL) ?:
+	      agx_alloc_at(adev, &adev->ctx1_low, AGX_DIRECTORY, AGX_DIRECTORY_SIZE,
+			   AGX_PROT_GPU_SHARED_RW, (void **)&dir, NULL) ?:
+	      agx_alloc_at(adev, &adev->ctx1_low, AGX_OPERAND_TABLE, AGX_OPERAND_TABLE_SIZE,
+			   AGX_PROT_GPU_SHARED_RW, NULL, NULL);
+	if (ret)
+		return ret;
+	for (i = 0; i < AGX_OPERAND_GROUPS; i++) {
+		ret = agx_alloc_at(adev, &adev->ctx1_low, agx_operand_page(i * AGX_OPERAND_GROUP),
+				   AGX_OPERAND_GROUP_SIZE, AGX_PROT_GPU_SHARED_RW, NULL, NULL);
+		if (ret)
+			return ret;
+	}
+	for (i = 0; i < AGX_OPERAND_GROUPS * AGX_OPERAND_GROUP; i++)
+		dir[i] = cpu_to_le64(agx_operand_page(i));
+
+	ttbs = memremap(r->start, resource_size(r), MEMREMAP_WC);
+	if (!ttbs)
+		return -ENOMEM;
+	ttbs[2] = cpu_to_le64(adev->ctx1_low.top_pa | AGX_ASID(1) | 1);
+	ttbs[3] = cpu_to_le64(adev->ctx1_high.top_pa | AGX_ASID(1) | 1);
+	memunmap(ttbs);
+	return 0;
+}
+
+static void agx_control_cursors(struct agx_device *adev, u32 *read, u32 *done, u32 *tail)
+{
+	*read = readl(adev->sgx + AGX_CURSOR_DONE_MMIO + AGX_CURSOR_CONTROL_DONE);
+	*done = readl(adev->sgx + AGX_CURSOR_DONE_MMIO + AGX_CURSOR_CONTROL_DONE + 8);
+	*tail = readl(adev->sgx + AGX_CURSOR_TAIL_MMIO + AGX_CURSOR_CONTROL_TAIL);
+}
+
+int agx_control(struct agx_device *adev)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	struct device *dev = adev->dev;
+	struct agx_flist_va fl = {
+		.directory = AGX_DIRECTORY,
+		.table = AGX_OPERAND_TABLE,
+		.entries = AGX_DIRECTORY_SIZE / sizeof(u64),
+		.pages = AGX_OPERAND_GROUPS * 8,
+	};
+	u64 state_va, ring_va;
+	void *flist, *unused;
+	u32 read, done, tail;
+	ktime_t start;
+	int ret;
+
+	ret = agx_build_context1(adev) ?:
+	      agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &flist, &fl.flist) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &adev->aux, &fl.aux) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &state_va) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &ring_va);
+	if (ret)
+		return ret;
+
+	adev->flist = flist;
+	ops->opening_flist(flist, &fl);
+	ops->opening_control(adev->control_ring + adev->fw->sizes->control_msg, &fl);
+	wmb();
+
+	agx_control_cursors(adev, &read, &done, &tail);
+	if (read != 1 || done != 1 || tail != 1) {
+		dev_err(dev, "control cursors are %u/%u/%u, not 1/1/1\n", read, done, tail);
+		return -EIO;
+	}
+	writel(3, adev->sgx + AGX_CURSOR_TAIL_MMIO + AGX_CURSOR_CONTROL_TAIL);
+	ops->map_notify(adev->status_b, state_va, ring_va);
+
+	wmb();
+	dsb(sy);
+	__tlbi(aside1os, AGX_ASID(1));
+	dsb(sy);
+	isb();
+	msleep(AGX_CONTROL_SETTLE_MS);
+
+	start = ktime_get();
+	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL, ops->control_kick(), NULL,
+				       false);
+	if (ret)
+		return ret;
+	for (;;) {
+		agx_control_cursors(adev, &read, &done, &tail);
+		if (read == 3 && done == 3 && tail == 3)
+			break;
+		if (READ_ONCE(adev->crashed))
+			return -EIO;
+		if (ktime_ms_delta(ktime_get(), start) > AGX_CONTROL_TIMEOUT_MS) {
+			dev_err(dev, "control cursors stuck at %u/%u/%u\n", read, done, tail);
+			return -ETIMEDOUT;
+		}
+		usleep_range(500, 1000);
+	}
+	dev_info(dev, "firmware retired the opening controls in %lld ms\n",
+		 ktime_ms_delta(ktime_get(), start));
+	return 0;
+}
+
+static void agx_fragment_cursors(struct agx_device *adev, u32 *read, u32 *done, u32 *tail)
+{
+	u32 off = agx_cursor_done(0, AGX_STAGE_FRAGMENT);
+
+	*read = readl(adev->sgx + AGX_CURSOR_DONE_MMIO + off);
+	*done = readl(adev->sgx + AGX_CURSOR_DONE_MMIO + off + 8);
+	*tail = readl(adev->sgx + AGX_CURSOR_TAIL_MMIO + agx_cursor_tail(0, AGX_STAGE_FRAGMENT));
+}
+
+int agx_flist(struct agx_device *adev)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	struct agx_channel_kick kick = {
+		.queue = adev->boot_queue,
+		.tag = AGX_BOOT_TAG,
+		.head = AGX_BOOT_ITEMS,
+		.event = 1,
+		.stage = AGX_STAGE_FRAGMENT,
+		.first = true,
+	};
+	u32 read, done, tail, cursor, aux;
+	ktime_t start;
+
+	ops->status_clear(adev->status_a);
+	agx_fragment_cursors(adev, &read, &done, &tail);
+	if (read || done || tail) {
+		dev_err(adev->dev, "fragment cursors are %u/%u/%u, not zero\n", read, done, tail);
+		return -EBUSY;
+	}
+	ops->channel_msg(adev->work_ring[AGX_STAGE_FRAGMENT], &kick);
+	wmb();
+	writel(1, adev->sgx + AGX_CURSOR_TAIL_MMIO + agx_cursor_tail(0, AGX_STAGE_FRAGMENT));
+
+	start = ktime_get();
+	for (;;) {
+		cursor = ops->flist_cursor(adev->flist);
+		aux = le32_to_cpu(*(const volatile __le32 *)adev->aux);
+		if (cursor == AGX_OPERAND_GROUPS * 8 && aux <= 1)
+			break;
+		if (READ_ONCE(adev->crashed))
+			return -EIO;
+		if (ktime_ms_delta(ktime_get(), start) > AGX_STEP_TIMEOUT_MS) {
+			dev_err(adev->dev, "FList registration stalled at %#x, aux %#x\n", cursor, aux);
+			return -ETIMEDOUT;
+		}
+		usleep_range(500, 1000);
+	}
+	dev_info(adev->dev, "firmware registered the opening FList in %lld ms\n",
+		 ktime_ms_delta(ktime_get(), start));
+	return 0;
+}
+
+int agx_barrier(struct agx_device *adev)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	u32 read, done, tail, items;
+	ktime_t start;
+	int ret;
+
+	start = ktime_get();
+	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL,
+				       ops->work_kick(0, AGX_STAGE_FRAGMENT), NULL, false);
+	if (ret)
+		return ret;
+	for (;;) {
+		agx_fragment_cursors(adev, &read, &done, &tail);
+		items = ops->queue_read(adev->boot_pointers);
+		if (read == 1 && done == 1 && items == AGX_BOOT_ITEMS)
+			break;
+		if (READ_ONCE(adev->crashed))
+			return -EIO;
+		if (ktime_ms_delta(ktime_get(), start) > AGX_STEP_TIMEOUT_MS) {
+			dev_err(adev->dev, "barrier stalled: channel %u/%u/%u, items read %u\n",
+				read, done, tail, items);
+			return -ETIMEDOUT;
+		}
+		usleep_range(500, 1000);
+	}
+	dev_info(adev->dev, "firmware retired the first barrier in %lld ms\n",
 		 ktime_ms_delta(ktime_get(), start));
 	return 0;
 }

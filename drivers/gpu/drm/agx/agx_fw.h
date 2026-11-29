@@ -171,6 +171,9 @@ struct agx_fw_ops {
 	void (*handoff)(void *page);
 	bool (*handoff_ready)(const void *page, u64 *receipt);
 	bool (*init_acked)(const void *status_a);
+	void (*status_clear)(void *status_a);
+	u32 (*flist_cursor)(const void *flist);
+	u32 (*queue_read)(const void *pointers);
 	int (*graph)(const struct agx_board *board, const struct agx_graph_va *va,
 		     u32 entropy, const struct agx_graph_mem *mem);
 	void (*map_notify)(void *status_b, u64 state, u64 ring);
