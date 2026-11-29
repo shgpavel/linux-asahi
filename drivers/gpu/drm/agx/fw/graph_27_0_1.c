@@ -282,6 +282,7 @@ static void fw27_hwdata(struct fw27_hwdata *h, const struct agx_board *board,
 	for (i = 0; i < ARRAY_SIZE(h->unk_26d0); i++)
 		h->unk_26d0[i] = cpu_to_le32(U32_MAX);
 	h->unk_2724 = cpu_to_le32(1);
+	h->core_pm = cpu_to_le32(1);
 }
 
 static void fw27_region_c(struct fw27_region_c *c, const struct agx_board *board)
