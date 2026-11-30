@@ -12,6 +12,7 @@
 #include "t8132.dtsi"
 #include "t8132-jxxx.dtsi"
 #include "t8132-gpu.dtsi"
+#include "t8132-pmp.dtsi"
 
 / {
 	model = "Apple Mac mini (M4, 2024)";
