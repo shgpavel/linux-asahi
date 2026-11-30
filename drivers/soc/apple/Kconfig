@@ -109,6 +109,17 @@ config APPLE_SEP
 
 	  Say 'y' here if you have an Apple SoC.
 
+config APPLE_PMP_C
+	tristate "Apple Power Management Processor (C driver)"
+	depends on ARCH_APPLE || COMPILE_TEST
+	depends on APPLE_RTKIT
+	depends on !APPLE_PMP
+	default ARCH_APPLE
+	help
+	  Boots and services PMP, the power management co-processor of
+	  Apple SoCs, on SoCs whose firmware expects it running (the M4
+	  GPU among them).
+
 config APPLE_PMP
 	tristate "Apple Power Management Processor"
 	depends on ARCH_APPLE || COMPILE_TEST
