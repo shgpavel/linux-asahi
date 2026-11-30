@@ -31,7 +31,6 @@
 #define AGX_SHARED_GPU		0x7000280000ULL
 #define AGX_DMA_BITS		42
 #define AGX_INIT_TIMEOUT_MS	3000
-#define AGX_ASID(n)		((u64)(n) << 48)
 #define AGX_DIRECTORY		0x7000000000ULL
 #define AGX_DIRECTORY_SIZE	0x400000
 #define AGX_OPERAND_TABLE	0x7000408000ULL
@@ -109,8 +108,8 @@ static void *agx_backing(struct agx_device *adev, size_t size, u64 *pa)
 	return cpu;
 }
 
-static int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size,
-			u64 prot, void **cpu, u64 *pa)
+int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot,
+		 void **cpu, u64 *pa)
 {
 	u64 phys;
 	void *p;
@@ -125,7 +124,7 @@ static int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, si
 	return agx_space_map(s, va, phys, ALIGN(size, AGX_UAT_PAGE), prot);
 }
 
-static int agx_place(struct agx_device *adev, enum agx_arena a, size_t size, void **cpu, u64 *va)
+int agx_place(struct agx_device *adev, enum agx_arena a, size_t size, void **cpu, u64 *va)
 {
 	int ret;
 
@@ -262,7 +261,7 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	      agx_place(adev, AGX_ARENA_RW, 0xc000, &unused, &va->trace_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0x8000, &unused, &va->stats_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0x7c000, &unused, &va->channel15) ?:
-	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->timestamps) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &adev->timestamps, &va->timestamps) ?:
 	      agx_place(adev, AGX_ARENA_PRIV, s->main, &mem.main, &va->main) ?:
 	      agx_place(adev, AGX_ARENA_PRIV, s->hwdata, &mem.hwdata, &va->hwdata) ?:
 	      agx_place(adev, AGX_ARENA_PRIV, s->power, &mem.power, &va->power) ?:
@@ -310,6 +309,7 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	adev->status_a = mem.status_a;
 	adev->status_b = mem.status_b;
 	adev->control_ring = mem.control_ring;
+	adev->timestamps_va = va->timestamps;
 	return 0;
 }
 
