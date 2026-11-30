@@ -129,6 +129,7 @@ struct agx_fw_sizes {
 	u32 compute_microsequence;
 	u32 compute_support;
 	u32 compute_regs;
+	u32 compute_regs_size;
 };
 
 struct agx_queue_va {

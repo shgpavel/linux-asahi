@@ -50,6 +50,7 @@ static const struct agx_fw_sizes fw27_sizes = {
 	.compute_microsequence = sizeof(struct fw27_compute_msq),
 	.compute_support = sizeof(struct fw27_compute_support),
 	.compute_regs = offsetof(struct fw27_compute_work, regs),
+	.compute_regs_size = sizeof_field(struct fw27_compute_work, regs),
 };
 
 static const struct agx_fw_ops fw27_ops = {
