@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Apple T8132 "M4" power management co-processor (PMP)
+ *
+ * The boot loader copies PMP's properties from the ADT nub into the PMP
+ * node and enables it.
+ */
+
+/ {
+	aliases {
+		pmp = &pmp;
+	};
+};
+
+&soc {
+	pmp_dart: iommu@380300000 {
+		compatible = "apple,t8132-dart", "apple,t8110-dart";
+		reg = <0x3 0x80300000 0x0 0xc000>;
+		#iommu-cells = <1>;
+		interrupt-parent = <&aic>;
+		interrupts = <AIC_IRQ 881 IRQ_TYPE_LEVEL_HIGH>;
+		power-domains = <&ps_pmp>;
+		apple,dma-range = <0x100 0x0 0x10 0x0>;
+	};
+
+	pmp_mbox: mailbox@380e08000 {
+		compatible = "apple,t8103-asc-mailbox", "apple,asc-mailbox-v4";
+		reg = <0x3 0x80e08000 0x0 0x4000>;
+		interrupt-parent = <&aic>;
+		interrupts = <AIC_IRQ 877 IRQ_TYPE_LEVEL_HIGH>,
+			     <AIC_IRQ 878 IRQ_TYPE_LEVEL_HIGH>,
+			     <AIC_IRQ 879 IRQ_TYPE_LEVEL_HIGH>,
+			     <AIC_IRQ 880 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "send-empty", "send-not-empty",
+				  "recv-empty", "recv-not-empty";
+		#mbox-cells = <0>;
+		power-domains = <&ps_pmp>, <&ps_pms_sram>;
+	};
+
+	pmp: pmp@380500000 {
+		compatible = "apple,t8132-pmp-v2";
+		reg = <0x3 0x80500000 0x0 0xc0000>,
+		      <0x3 0x80e00000 0x0 0x4000>;
+		reg-names = "pmp", "asc";
+		mboxes = <&pmp_mbox>;
+		iommus = <&pmp_dart 0>;
+		power-domains = <&ps_pmp>;
+		status = "disabled";
+	};
+};

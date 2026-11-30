@@ -12,6 +12,7 @@
 #include "t8132.dtsi"
 #include "t8132-jxxx.dtsi"
 #include "t8132-gpu.dtsi"
+#include "t8132-pmp.dtsi"
 
 / {
 	compatible = "apple,j773g", "apple,t8132", "apple,arm-platform";
