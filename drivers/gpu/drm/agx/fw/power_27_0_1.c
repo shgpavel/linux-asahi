@@ -305,6 +305,8 @@ void fw27_power(struct fw27_power *p, const struct agx_board *b, const struct ag
 	p->sample_clocks[0] = cpu_to_le32(b->period_clocks);
 	p->sample_clocks[1] = cpu_to_le32(b->period_clocks);
 	p->unk_9c8 = cpu_to_le32(625);
+	for (i = 0; i < ARRAY_SIZE(p->pstate_init); i++)
+		p->pstate_init[i] = cpu_to_le32(1);
 	for (i = 0; i < b->nr_states; i++)
 		p->state_scale[i] = fw27_f32(AGX_F32_1_02);
 	for (i = 0; i < AGX_MAX_STATES; i++)
