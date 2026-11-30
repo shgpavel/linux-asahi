@@ -6,6 +6,7 @@
 #include <linux/firmware.h>
 #include <linux/io.h>
 #include <linux/ktime.h>
+#include <linux/module.h>
 #include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -20,6 +21,9 @@
 #define AGX_CDM_WORK		(AGX_H + 0x200000000ULL)
 #define AGX_CDM_WORK_STRIDE	0x8000
 #define AGX_CDM_ALIAS		0x7100000000ULL
+#define AGX_CDM_SAVE_PAGES	0x7200000000ULL
+#define AGX_CDM_SAVE_SIZE	0x2000
+#define AGX_CDM_SAVE_SHOWN	8
 #define AGX_CDM_DIRECTORY	0x7002cc0000ULL
 #define AGX_CDM_DIRECTORY_SIZE	0x18000
 #define AGX_CDM_BUFFERS		0x7003108000ULL
@@ -69,11 +73,32 @@
 #define AGX_BIND_WRITE		BIT(2)
 #define AGX_BIND_KNOWN		(BIT(1) | BIT(2))
 
+enum agx_cdm_alias {
+	AGX_CDM_ALIAS_RW,
+	AGX_CDM_ALIAS_RO,
+	AGX_CDM_ALIAS_COPY,
+	AGX_CDM_ALIAS_NONE,
+};
+
+static const char * const agx_cdm_alias_names[] = {
+	[AGX_CDM_ALIAS_RW] = "rw",
+	[AGX_CDM_ALIAS_RO] = "ro",
+	[AGX_CDM_ALIAS_COPY] = "copy",
+	[AGX_CDM_ALIAS_NONE] = "none",
+};
+
+static char *cdm_alias = "none";
+module_param(cdm_alias, charp, 0444);
+MODULE_PARM_DESC(cdm_alias, "client view of a compute Work page: rw (Gravity's alias), ro (read-only alias), copy (read-only copy of the register list and trampoline, separate save page), none (no alias, separate save page)");
+
 struct agx_cdm_job {
 	void *work;
 	void *shared;
+	void *copy;
+	void *save;
 	u64 work_va;
 	u64 alias;
+	u64 save_va;
 };
 
 struct agx_cdm {
@@ -91,6 +116,7 @@ struct agx_cdm {
 	u64 support_va;
 	u64 shared_state_va;
 	unsigned int published;
+	enum agx_cdm_alias mode;
 };
 
 struct agx_cdm_stream {
@@ -208,18 +234,45 @@ static int agx_cdm_lane(struct agx_device *adev, struct agx_cdm *c)
 	return ops->queue(c->queue, &q);
 }
 
-static int agx_cdm_work(struct agx_device *adev, struct agx_cdm_job *j, unsigned int n)
+static int agx_cdm_save_page(struct agx_device *adev, struct agx_cdm_job *j, unsigned int n)
+{
+	j->save_va = AGX_CDM_SAVE_PAGES + (u64)n * AGX_UAT_PAGE;
+	return agx_alloc_at(adev, &adev->ctx1_low, j->save_va, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW,
+			    &j->save, NULL);
+}
+
+static int agx_cdm_work(struct agx_device *adev, enum agx_cdm_alias mode, struct agx_cdm_job *j,
+			unsigned int n)
 {
 	u64 pa;
+	int ret;
 
 	j->work_va = AGX_CDM_WORK + (u64)n * AGX_CDM_WORK_STRIDE;
 	j->alias = AGX_CDM_ALIAS + (u64)n * AGX_UAT_PAGE;
-	return agx_alloc_at(adev, &adev->fw_space, j->work_va, AGX_UAT_PAGE, AGX_PROT_FW_PRIV_RW,
-			    &j->work, &pa) ?:
-	       agx_alloc_at(adev, &adev->fw_space, j->work_va + AGX_WORK_SHARED, AGX_UAT_PAGE,
-			    AGX_PROT_FW_SHARED_RW, &j->shared, NULL) ?:
-	       agx_space_map(&adev->ctx_low, j->alias, pa, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW) ?:
-	       agx_space_map(&adev->ctx1_low, j->alias, pa, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW);
+	ret = agx_alloc_at(adev, &adev->fw_space, j->work_va, AGX_UAT_PAGE, AGX_PROT_FW_PRIV_RW,
+			   &j->work, &pa) ?:
+	      agx_alloc_at(adev, &adev->fw_space, j->work_va + AGX_WORK_SHARED, AGX_UAT_PAGE,
+			   AGX_PROT_FW_SHARED_RW, &j->shared, NULL) ?:
+	      agx_space_map(&adev->ctx_low, j->alias, pa, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW);
+	if (ret)
+		return ret;
+
+	switch (mode) {
+	case AGX_CDM_ALIAS_RW:
+	case AGX_CDM_ALIAS_RO:
+		j->save = j->work + AGX_WORK_SAVE;
+		j->save_va = j->alias + AGX_WORK_SAVE;
+		return agx_space_map(&adev->ctx1_low, j->alias, pa, AGX_UAT_PAGE,
+				     mode == AGX_CDM_ALIAS_RW ? AGX_PROT_GPU_SHARED_RW :
+								AGX_PROT_GPU_SHARED_RO);
+	case AGX_CDM_ALIAS_COPY:
+		return agx_alloc_at(adev, &adev->ctx1_low, j->alias, AGX_UAT_PAGE,
+				    AGX_PROT_GPU_SHARED_RO, &j->copy, NULL) ?:
+		       agx_cdm_save_page(adev, j, n);
+	case AGX_CDM_ALIAS_NONE:
+		return agx_cdm_save_page(adev, j, n);
+	}
+	return -EINVAL;
 }
 
 static int agx_cdm_setup(struct agx_device *adev)
@@ -239,6 +292,11 @@ static int agx_cdm_setup(struct agx_device *adev)
 	c = devm_kzalloc(adev->dev, sizeof(*c), GFP_KERNEL);
 	if (!c)
 		return -ENOMEM;
+	ret = sysfs_match_string(agx_cdm_alias_names, cdm_alias);
+	if (ret < 0)
+		return ret;
+	c->mode = ret;
+	dev_info(adev->dev, "compute Work pages: client view %s\n", agx_cdm_alias_names[c->mode]);
 	ret = agx_cdm_pool(adev) ?:
 	      agx_cdm_lane(adev, c) ?:
 	      agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &c->support, &c->support_va) ?:
@@ -248,7 +306,7 @@ static int agx_cdm_setup(struct agx_device *adev)
 	if (ret)
 		return ret;
 	for (n = 0; n < AGX_CDM_JOBS; n++) {
-		ret = agx_cdm_work(adev, &c->job[n], n);
+		ret = agx_cdm_work(adev, c->mode, &c->job[n], n);
 		if (ret)
 			return ret;
 	}
@@ -284,13 +342,13 @@ static int agx_cdm_encode(struct agx_device *adev, struct agx_cdm *c, unsigned i
 		.nr_samplers = s->nr_samplers,
 		.scratch = AGX_CDM_SCRATCH,
 		.marker = AGX_CDM_MARKER,
-		.save_area = j->alias + AGX_WORK_SAVE,
+		.save_area = j->save_va,
 	};
 	struct agx_compute_hw hw = {
 		.work = j->work_va,
 		.microsequence = j->work_va + AGX_WORK_MSQ,
 		.register_alias = j->alias + adev->fw->sizes->compute_regs,
-		.entry = j->alias + AGX_WORK_ENTRY,
+		.entry = c->mode == AGX_CDM_ALIAS_NONE ? 0 : j->alias + AGX_WORK_ENTRY,
 		.queue = c->queue_va,
 		.stats = c->stats_va,
 		.support = c->support_va,
@@ -322,6 +380,13 @@ static int agx_cdm_encode(struct agx_device *adev, struct agx_cdm *c, unsigned i
 		      hw.context);
 	agx_wr32(j->work + AGX_WORK_THRESHOLD, 1);
 	agx_wr32(j->shared, stamp - AGX_CDM_STAMP_STEP);
+	if (c->mode == AGX_CDM_ALIAS_COPY) {
+		u32 regs = adev->fw->sizes->compute_regs;
+
+		memcpy(j->copy + regs, j->work + regs, adev->fw->sizes->compute_regs_size);
+		memcpy(j->copy + AGX_WORK_ENTRY, j->work + AGX_WORK_ENTRY,
+		       adev->fw->sizes->compute_entry);
+	}
 	memset(adev->timestamps + n * 2 * sizeof(u64), 0, 2 * sizeof(u64));
 	agx_wr64(j->shared + AGX_WORK_USER_TIME, times);
 	agx_wr64(j->shared + AGX_WORK_USER_TIME + 8, times + 8);
@@ -400,6 +465,22 @@ static void agx_cdm_report(struct agx_device *adev, struct agx_cdm *c, unsigned 
 	}
 }
 
+static void agx_cdm_save_report(struct agx_device *adev, struct agx_cdm_job *j, unsigned int n)
+{
+	unsigned int i, written = 0;
+
+	for (i = 0; i < AGX_CDM_SAVE_SIZE / sizeof(u32); i++) {
+		u32 v = agx_rd32(j->save + i * sizeof(u32));
+
+		if (!v)
+			continue;
+		if (written++ < AGX_CDM_SAVE_SHOWN)
+			dev_info(adev->dev, "compute job %u save area +%#x = %#010x\n", n,
+				 i * (unsigned int)sizeof(u32), v);
+	}
+	dev_info(adev->dev, "compute job %u save area: %u nonzero words\n", n, written);
+}
+
 static int agx_cdm_run(struct agx_device *adev, const struct agx_cdm_stream *stream, u64 *t0,
 		       u64 *t1)
 {
@@ -430,6 +511,7 @@ static int agx_cdm_run(struct agx_device *adev, const struct agx_cdm_stream *str
 		usleep_range(500, 1000);
 	}
 	agx_cdm_report(adev, c, n, &s, "released");
+	agx_cdm_save_report(adev, &c->job[n], n);
 	times = adev->timestamps + n * 2 * sizeof(u64);
 	*t0 = agx_rd64(times);
 	*t1 = agx_rd64(times + 8);
