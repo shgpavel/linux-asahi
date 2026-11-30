@@ -209,6 +209,7 @@ struct fw27_hwdata {
 		AT(0x26d0, __le32 unk_26d0[12]);
 		AT(0x2724, __le32 unk_2724);
 		AT(0x277e, __le32 core_pm);
+		AT(0x2782, u8 core_pm_b);
 		u8 raw[0x4000];
 	} __packed;
 } __packed;
