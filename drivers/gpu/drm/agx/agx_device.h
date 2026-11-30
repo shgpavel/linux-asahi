@@ -18,6 +18,7 @@
 #define AGX_EP_FIRMWARE		0x20
 #define AGX_EP_DOORBELL		0x21
 
+struct agx_cdm;
 struct agx_fw;
 struct apple_rtkit;
 struct device;
@@ -41,6 +42,7 @@ enum agx_stop {
 	AGX_STOP_FLIST,
 	AGX_STOP_BARRIER,
 	AGX_STOP_COMPUTE,
+	AGX_STOP_DISPATCH,
 	AGX_NR_STOPS,
 };
 
@@ -74,6 +76,7 @@ struct agx_device {
 	void *work_ring[AGX_NR_WORK_CHANNELS];
 	void *flist;
 	void *aux;
+	struct agx_cdm *cdm;
 	void *timestamps;
 	u64 timestamps_va;
 	void *boot_pointers;
@@ -94,6 +97,7 @@ int agx_control(struct agx_device *adev);
 int agx_flist(struct agx_device *adev);
 int agx_barrier(struct agx_device *adev);
 int agx_compute(struct agx_device *adev);
+int agx_dispatch(struct agx_device *adev);
 int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot,
 		 void **cpu, u64 *pa);
 int agx_place(struct agx_device *adev, enum agx_arena a, size_t size, void **cpu, u64 *va);

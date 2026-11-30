@@ -1029,6 +1029,7 @@ void fw27_extra0(struct fw27_extra0 *out, const struct fw27_power *power);
 
 int fw27_queue(void *out, const struct agx_queue_va *va);
 void fw27_queue_pointers(void *out, u32 capacity, u32 write);
+void fw27_queue_write(void *pointers, u32 write);
 void fw27_queue_context(void *out);
 void fw27_queue_jobs(void *out, u64 self);
 void fw27_barrier(void *out, const struct agx_wait *wait);
