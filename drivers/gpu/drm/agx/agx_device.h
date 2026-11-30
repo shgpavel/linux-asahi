@@ -40,6 +40,7 @@ enum agx_stop {
 	AGX_STOP_CONTROL,
 	AGX_STOP_FLIST,
 	AGX_STOP_BARRIER,
+	AGX_STOP_COMPUTE,
 	AGX_NR_STOPS,
 };
 
@@ -73,6 +74,8 @@ struct agx_device {
 	void *work_ring[AGX_NR_WORK_CHANNELS];
 	void *flist;
 	void *aux;
+	void *timestamps;
+	u64 timestamps_va;
 	void *boot_pointers;
 	u64 boot_queue;
 	atomic_t messages;
@@ -90,5 +93,9 @@ int agx_init(struct agx_device *adev);
 int agx_control(struct agx_device *adev);
 int agx_flist(struct agx_device *adev);
 int agx_barrier(struct agx_device *adev);
+int agx_compute(struct agx_device *adev);
+int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot,
+		 void **cpu, u64 *pa);
+int agx_place(struct agx_device *adev, enum agx_arena a, size_t size, void **cpu, u64 *va);
 
 #endif

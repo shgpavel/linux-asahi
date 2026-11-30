@@ -127,6 +127,8 @@ struct agx_fw_sizes {
 	u32 ta_microsequence;
 	u32 fragment_microsequence;
 	u32 compute_microsequence;
+	u32 compute_support;
+	u32 compute_regs;
 };
 
 struct agx_queue_va {
@@ -137,6 +139,7 @@ struct agx_queue_va {
 	u64 context;
 	u32 uuid;
 	u32 priority;
+	bool compute;
 };
 
 struct agx_wait {
@@ -157,6 +160,14 @@ struct agx_channel_kick {
 	bool first;
 };
 
+struct agx_compute_pool {
+	u64 directory;
+	u64 shared_state;
+	u32 entries;
+	u32 pages;
+	u32 id;
+};
+
 struct agx_flist_va {
 	u64 flist;
 	u64 aux;
@@ -174,6 +185,8 @@ struct agx_fw_ops {
 	void (*status_clear)(void *status_a);
 	u32 (*flist_cursor)(const void *flist);
 	u32 (*queue_read)(const void *pointers);
+	u32 (*queue_done)(const void *pointers);
+	u32 (*notifier_pending)(const void *notifier);
 	int (*graph)(const struct agx_board *board, const struct agx_graph_va *va,
 		     u32 entropy, const struct agx_graph_mem *mem);
 	void (*map_notify)(void *status_b, u64 state, u64 ring);
@@ -209,6 +222,7 @@ struct agx_fw_ops {
 			     const struct agx_compute_hw *hw);
 	void (*compute_microsequence)(void *out, const struct agx_compute *job,
 				      const struct agx_compute_hw *hw);
+	void (*compute_support)(void *out, const struct agx_compute_pool *pool);
 };
 
 struct agx_fw {

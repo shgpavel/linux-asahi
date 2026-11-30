@@ -39,6 +39,7 @@ const char * const agx_stop_names[AGX_NR_STOPS] = {
 	[AGX_STOP_CONTROL] = "control",
 	[AGX_STOP_FLIST] = "flist",
 	[AGX_STOP_BARRIER] = "barrier",
+	[AGX_STOP_COMPUTE] = "compute",
 };
 
 const char * const agx_region_names[AGX_NR_REGIONS] = {

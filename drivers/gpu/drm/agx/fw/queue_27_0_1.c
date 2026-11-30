@@ -30,11 +30,11 @@ int fw27_queue(void *out, const struct agx_queue_va *va)
 	q->jobs = cpu_to_le64(va->jobs);
 	q->private = cpu_to_le64(va->private);
 	q->unk_2c = cpu_to_le32(U32_MAX);
-	q->priority[0] = cpu_to_le32(va->priority);
+	q->priority[0] = cpu_to_le32(va->compute ? 0 : va->priority);
 	q->priority[1] = cpu_to_le32(va->priority);
 	q->priority_mask = cpu_to_le64(fw27_priorities[va->priority].mask);
 	q->priority_first = cpu_to_le32(fw27_priorities[va->priority].first);
-	q->priority_last = cpu_to_le32(fw27_priorities[va->priority].last);
+	q->priority_last = cpu_to_le32(va->compute ? 1 : fw27_priorities[va->priority].last);
 	q->unk_48 = cpu_to_le32(U32_MAX);
 	q->uuid = cpu_to_le32(va->uuid);
 	q->context = cpu_to_le64(va->context);
@@ -55,6 +55,20 @@ u32 fw27_queue_read(const void *pointers)
 	const volatile __le32 *r = pointers + offsetof(struct fw27_queue_pointers, read);
 
 	return le32_to_cpu(*r);
+}
+
+u32 fw27_queue_done(const void *pointers)
+{
+	const volatile __le32 *d = pointers + offsetof(struct fw27_queue_pointers, done);
+
+	return le32_to_cpu(*d);
+}
+
+u32 fw27_notifier_pending(const void *notifier)
+{
+	const volatile __le32 *p = notifier + offsetof(struct fw27_notifier, pending);
+
+	return le32_to_cpu(*p);
 }
 
 void fw27_queue_context(void *out)

@@ -21,6 +21,7 @@
 #define AGX_PTE_UXN		BIT_ULL(54)
 #define AGX_PTE_GPU		BIT_ULL(55)
 #define AGX_PTE_ADDR		GENMASK_ULL(41, 14)
+#define AGX_ASID(n)		((u64)(n) << 48)
 
 #define AGX_PROT_FW_RO		(AGX_PTE_AP_FW | AGX_PTE_GPU | AGX_PTE_AF)
 #define AGX_PROT_FW_RW		(AGX_PROT_FW_RO | AGX_PTE_UXN)

@@ -589,6 +589,7 @@ struct fw27_notifier {
 		AT(0x0c, __le32 count);
 		AT(0x10, __le32 unk_10);
 		AT(0x24, __le32 context);
+		AT(0x94, __le32 pending);
 		u8 raw[0x100];
 	} __packed;
 } __packed;
@@ -633,6 +634,20 @@ struct fw27_flist {
 	} __packed;
 } __packed;
 static_assert(sizeof(struct fw27_flist) == 0x80);
+
+struct fw27_compute_support {
+	union {
+		AT(0x00, __le64 pool);
+		AT(0x08, __le32 flist_slot);
+		AT(0x14, __le64 directory);
+		AT(0x1c, __le32 entries);
+		AT(0x24, __le32 first);
+		AT(0x2c, __le32 pages);
+		AT(0x4c, __le64 shared_state);
+		u8 raw[0x100];
+	} __packed;
+};
+static_assert(sizeof(struct fw27_compute_support) == 0x100);
 
 struct fw27_compute_entry {
 	__le32 barrier;
@@ -999,6 +1014,8 @@ bool fw27_init_acked(const void *status_a);
 void fw27_status_clear(void *status_a);
 u32 fw27_flist_cursor(const void *flist);
 u32 fw27_queue_read(const void *pointers);
+u32 fw27_queue_done(const void *pointers);
+u32 fw27_notifier_pending(const void *notifier);
 int fw27_graph(const struct agx_board *board, const struct agx_graph_va *va, u32 entropy,
 	       const struct agx_graph_mem *mem);
 void fw27_map_notify(void *status_b, u64 state, u64 ring);
@@ -1033,5 +1050,6 @@ void fw27_compute_work(void *out, const struct agx_compute *job,
 		       const struct agx_compute_hw *hw);
 void fw27_compute_microsequence(void *out, const struct agx_compute *job,
 				const struct agx_compute_hw *hw);
+void fw27_compute_support(void *out, const struct agx_compute_pool *pool);
 
 #endif

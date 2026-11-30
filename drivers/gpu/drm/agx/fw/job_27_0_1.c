@@ -886,6 +886,7 @@ void fw27_compute_microsequence(void *out, const struct agx_compute *job,
 	m->begin.queue = cpu_to_le64(hw->queue);
 	m->begin.tail = WORK(fw27_compute_work, work, fw_8a3);
 	m->begin.owner = WORK(fw27_compute_work, work, fw_7dc);
+	m->begin.user = cpu_to_le64(hw->user_time);
 	m->begin.uuid = cpu_to_le32(uuid);
 	m->wait_op = cpu_to_le32(FW27_OP_WAIT_IDLE);
 	m->end = m->begin;
@@ -905,4 +906,18 @@ void fw27_compute_microsequence(void *out, const struct agx_compute *job,
 	m->finish_8b3 = m->start_8b3;
 	m->finish_893 = WORK(fw27_compute_work, work, fw_893);
 	m->end_op = cpu_to_le32(FW27_OP_END);
+}
+
+void fw27_compute_support(void *out, const struct agx_compute_pool *pool)
+{
+	struct fw27_compute_support *s = out;
+
+	memset(s, 0, sizeof(*s));
+	s->pool = cpu_to_le64(pool->id);
+	s->flist_slot = cpu_to_le32(pool->id);
+	s->directory = cpu_to_le64(pool->directory);
+	s->entries = cpu_to_le32(pool->entries);
+	s->first = cpu_to_le32(pool->pages % pool->entries);
+	s->pages = cpu_to_le32(pool->pages);
+	s->shared_state = cpu_to_le64(pool->shared_state);
 }

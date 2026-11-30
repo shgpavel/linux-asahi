@@ -135,6 +135,7 @@ struct agx_compute_hw {
 	u64 fw_stamp;
 	u64 time_start;
 	u64 time_end;
+	u64 user_time;
 	u64 identity;
 	u64 register_identity;
 	u64 counter;
