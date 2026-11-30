@@ -200,6 +200,7 @@ struct agx_fw_ops {
 
 	int (*queue)(void *out, const struct agx_queue_va *va);
 	void (*queue_pointers)(void *out, u32 capacity, u32 write);
+	void (*queue_write)(void *pointers, u32 write);
 	void (*queue_context)(void *out);
 	void (*queue_jobs)(void *out, u64 self);
 	void (*barrier)(void *out, const struct agx_wait *wait);

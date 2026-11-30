@@ -72,6 +72,7 @@ static const struct agx_fw_ops fw27_ops = {
 	.destroy_context = fw27_destroy_context,
 	.queue = fw27_queue,
 	.queue_pointers = fw27_queue_pointers,
+	.queue_write = fw27_queue_write,
 	.queue_context = fw27_queue_context,
 	.queue_jobs = fw27_queue_jobs,
 	.barrier = fw27_barrier,

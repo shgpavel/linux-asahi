@@ -297,6 +297,11 @@ int agx_boot(struct agx_device *adev, enum agx_stop stop)
 		if (ret)
 			return agx_wedge(adev, "compute", ret);
 	}
+	if (stop >= AGX_STOP_DISPATCH) {
+		ret = agx_dispatch(adev);
+		if (ret)
+			return agx_wedge(adev, "dispatch", ret);
+	}
 
 	msleep(AGX_SETTLE_MS);
 	agx_observe(adev);
