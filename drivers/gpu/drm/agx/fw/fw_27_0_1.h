@@ -308,6 +308,7 @@ struct fw27_power {
 		AT(0x006c, __le32 util_b_flags[2]);
 		AT(0x007c, __le32 util_b_range[4]);
 		AT(0x0090, __le32 util_b_percent);
+		AT(0x009c, __le32 pstate_init[4]);
 		AT(0x00d0, __le32 state_scale[AGX_MAX_STATES]);
 		AT(0x09c8, __le32 unk_9c8);
 
