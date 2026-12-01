@@ -12,6 +12,7 @@
 #include <uapi/drm/asahi_drm.h>
 
 #include "agx_device.h"
+#include "agx_render.h"
 #include "agx_uapi.h"
 
 #define AGX_VM_START		0x4000ULL
@@ -100,6 +101,58 @@ int agx_vm_alloc(void *ctx, u64 va, size_t size, u64 prot, void **cpu)
 	return 0;
 }
 
+int agx_pool_id_get(struct agx_device *adev)
+{
+	unsigned int id;
+
+	mutex_lock(&adev->arena_lock);
+	id = find_next_zero_bit(&adev->pool_ids, AGX_LAST_POOL_ID, AGX_FIRST_POOL_ID);
+	if (id < AGX_LAST_POOL_ID)
+		set_bit(id, &adev->pool_ids);
+	mutex_unlock(&adev->arena_lock);
+	return id < AGX_LAST_POOL_ID ? id : -ENOSPC;
+}
+
+void agx_pool_id_put(struct agx_device *adev, u32 id)
+{
+	mutex_lock(&adev->arena_lock);
+	clear_bit(id, &adev->pool_ids);
+	mutex_unlock(&adev->arena_lock);
+}
+
+int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out)
+{
+	struct agx_rctx *c;
+	int id, ret;
+
+	if (vm->rctx) {
+		*out = vm->rctx;
+		return 0;
+	}
+	if (vm->kernel_start < AGX_CONTEXT_BASE ||
+	    vm->kernel_start + AGX_RENDER_PRIVATE_SIZE > AGX_CONTEXT_BASE + AGX_RENDER_SPAN ||
+	    vm->kernel_start + AGX_RENDER_PRIVATE_SIZE > vm->kernel_end)
+		return -EOPNOTSUPP;
+	c = kzalloc(sizeof(*c), GFP_KERNEL);
+	if (!c)
+		return -ENOMEM;
+	id = agx_pool_id_get(vm->adev);
+	if (id < 0) {
+		kfree(c);
+		return id;
+	}
+	ret = agx_rctx_init(vm->adev, c, &vm->low, agx_vm_alloc, vm, vm->kernel_start, vm->slot,
+			    id);
+	if (ret) {
+		agx_pool_id_put(vm->adev, id);
+		kfree(c);
+		return ret;
+	}
+	vm->rctx = c;
+	*out = c;
+	return 0;
+}
+
 int agx_vm_client(struct agx_vm *vm, u64 *va)
 {
 	if (AGX_CLIENT_BASE + (u64)(vm->clients + 1) * AGX_CLIENT_STRIDE > AGX_POOL_END)
@@ -136,6 +189,13 @@ static void agx_vm_free(struct agx_vm *vm)
 		dma_free_coherent(vm->adev->dev, a->size, a->cpu, a->dma);
 		kfree(a);
 	}
+	if (vm->rctx) {
+		agx_rctx_fini(vm->adev, vm->rctx);
+		agx_pool_id_put(vm->adev, vm->rctx->id);
+		kfree(vm->rctx);
+	}
+	if (vm->pool_id)
+		agx_pool_id_put(vm->adev, vm->pool_id);
 	agx_uat_destroy(&vm->uat);
 	mutex_destroy(&vm->lock);
 	kfree(vm);
@@ -178,10 +238,16 @@ struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kern
 		return ERR_PTR(-ENOSPC);
 	}
 	vm->slot = slot;
+	ret = agx_pool_id_get(adev);
+	if (ret < 0) {
+		agx_vm_free(vm);
+		return ERR_PTR(ret);
+	}
+	vm->pool_id = ret;
 
 	ret = agx_space_new(&vm->uat, &vm->low, 0, AGX_UAT_TOP_LEVEL) ?:
 	      agx_space_new(&vm->uat, &vm->high, 0, AGX_UAT_TOP_LEVEL) ?:
-	      agx_pool_init(adev, &vm->pool, agx_vm_alloc, vm, AGX_VM_POOL_ID(slot)) ?:
+	      agx_pool_init(adev, &vm->pool, agx_vm_alloc, vm, vm->pool_id) ?:
 	      agx_vm_ttb(vm, true);
 	if (ret) {
 		agx_vm_free(vm);
@@ -207,7 +273,8 @@ static bool agx_vm_reserved(struct agx_vm *vm, u64 addr, u64 end)
 {
 	return addr < AGX_VM_START || end > AGX_VM_END ||
 	       (addr < vm->kernel_end && end > vm->kernel_start) ||
-	       (addr < AGX_POOL_END && end > AGX_POOL_START);
+	       (addr < AGX_POOL_END && end > AGX_POOL_START) ||
+	       (addr < AGX_RENDER_RESERVED_END && end > AGX_RENDER_RESERVED);
 }
 
 static int agx_vm_clear(struct agx_vm *vm, u64 addr, u64 end)

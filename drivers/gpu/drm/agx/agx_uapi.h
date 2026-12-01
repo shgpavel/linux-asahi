@@ -13,11 +13,11 @@
 #include <drm/gpu_scheduler.h>
 
 #include "agx_lane.h"
+#include "agx_render.h"
 #include "agx_uat.h"
 
 #define AGX_VM_FIRST_SLOT	2
 #define AGX_VM_LAST_SLOT	57
-#define AGX_VM_POOL_ID(slot)	((slot) + 2)
 #define AGX_QUEUE_WORKS		2
 #define AGX_QUEUE_EVENTS	32
 #define AGX_CLIENT_BASE		0x7200000000ULL
@@ -38,6 +38,8 @@ struct agx_vm {
 	struct list_head allocs;
 	struct list_head maps;
 	struct agx_pool pool;
+	struct agx_rctx *rctx;
+	u32 pool_id;
 	u64 kernel_start;
 	u64 kernel_end;
 	u32 slot;
@@ -52,6 +54,7 @@ struct agx_queue {
 	struct agx_vm *vm;
 	struct agx_lane lane;
 	struct agx_work work[AGX_QUEUE_WORKS];
+	struct agx_rlanes *rlanes;
 	unsigned int next_work;
 	unsigned int event;
 	struct drm_gpu_scheduler sched;
@@ -77,7 +80,10 @@ struct agx_job {
 	struct dma_fence *done;
 	struct agx_cdm_args args;
 	struct agx_cdm_ticket ticket;
-	struct agx_ts *ts[2];
+	struct agx_rargs rargs;
+	struct agx_rticket rticket;
+	struct agx_ts *ts[4];
+	bool render;
 	struct list_head flight;
 	unsigned long published;
 	bool counted;
@@ -101,6 +107,9 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 		u64 range, u64 addr);
 int agx_vm_client(struct agx_vm *vm, u64 *va);
 int agx_vm_alloc(void *ctx, u64 va, size_t size, u64 prot, void **cpu);
+int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out);
+int agx_pool_id_get(struct agx_device *adev);
+void agx_pool_id_put(struct agx_device *adev, u32 id);
 
 struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm);
 void agx_queue_put(struct agx_queue *q);

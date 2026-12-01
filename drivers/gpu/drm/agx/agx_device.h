@@ -23,6 +23,7 @@
 
 struct agx_cdm;
 struct agx_rdr;
+struct agx_rfw;
 struct dentry;
 struct agx_fw;
 struct apple_rtkit;
@@ -99,6 +100,7 @@ struct agx_device {
 	void *aux;
 	struct agx_cdm *cdm;
 	struct agx_rdr *rdr;
+	struct agx_rfw *rfw[64];
 	void *slot_table;
 	void *rx_state[AGX_NR_RX];
 	void *event_ring;
@@ -111,6 +113,11 @@ struct agx_device {
 	atomic_t messages;
 	struct mutex arena_lock;
 	struct mutex cdm_lock;
+	struct mutex render_lock;
+	u32 render_epochs[2];
+	u32 render_count;
+	u32 nr_rworks;
+	unsigned long pool_ids;
 	u32 cdm_count;
 	u32 cdm_epoch;
 	u32 nr_works;
