@@ -135,5 +135,6 @@ extern const struct drm_driver agx_drm_driver;
 int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot,
 		 void **cpu, u64 *pa);
 int agx_place(struct agx_device *adev, enum agx_arena a, size_t size, void **cpu, u64 *va);
+int agx_alloc_pages(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot);
 
 #endif

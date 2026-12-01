@@ -124,6 +124,19 @@ int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t si
 	return agx_space_map(s, va, phys, ALIGN(size, AGX_UAT_PAGE), prot);
 }
 
+int agx_alloc_pages(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot)
+{
+	size_t off;
+	int ret;
+
+	for (off = 0; off < size; off += AGX_UAT_PAGE) {
+		ret = agx_alloc_at(adev, s, va + off, AGX_UAT_PAGE, prot, NULL, NULL);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 int agx_place(struct agx_device *adev, enum agx_arena a, size_t size, void **cpu, u64 *va)
 {
 	int ret;
@@ -476,8 +489,8 @@ static int agx_build_context1(struct agx_device *adev)
 	if (ret)
 		return ret;
 	for (i = 0; i < AGX_OPERAND_GROUPS; i++) {
-		ret = agx_alloc_at(adev, &adev->ctx1_low, agx_operand_page(i * AGX_OPERAND_GROUP),
-				   AGX_OPERAND_GROUP_SIZE, AGX_PROT_GPU_SHARED_RW, NULL, NULL);
+		ret = agx_alloc_pages(adev, &adev->ctx1_low, agx_operand_page(i * AGX_OPERAND_GROUP),
+				      AGX_OPERAND_GROUP_SIZE, AGX_PROT_GPU_SHARED_RW);
 		if (ret)
 			return ret;
 	}
