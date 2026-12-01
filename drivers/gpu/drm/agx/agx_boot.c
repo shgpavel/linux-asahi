@@ -169,34 +169,67 @@ static const u64 *agx_pt_table(struct resource *r, const u64 *pt, u64 entry)
 	return pt + (pa - r->start) / sizeof(u64);
 }
 
-static void agx_log_fw_text(struct agx_device *adev)
+int agx_fw_translate(struct agx_device *adev, u64 va, u64 *pa)
 {
 	struct resource *r = &adev->region[AGX_REGION_PAGETABLES];
-	u64 text = adev->region[AGX_REGION_FW_TEXT].start;
+	u64 off = va - AGX_FW_VA_BASE;
+	const u64 *pt, *l2, *l3;
+	int ret = -ENOENT;
+	u64 e;
+
+	if (va < AGX_FW_VA_BASE)
+		return -EINVAL;
+	pt = memremap(r->start, resource_size(r), MEMREMAP_WC);
+	if (!pt)
+		return -ENOMEM;
+	l2 = agx_pt_table(r, pt, READ_ONCE(pt[(off >> 36) % AGX_ROOT_ENTRIES]));
+	l3 = l2 ? agx_pt_table(r, pt, READ_ONCE(l2[(off >> 25) % AGX_TABLE_ENTRIES])) : NULL;
+	if (l3) {
+		e = READ_ONCE(l3[(off >> 14) % AGX_TABLE_ENTRIES]);
+		if ((e & AGX_PTE_VALID) == AGX_PTE_VALID) {
+			*pa = (e & AGX_PTE_ADDR) | (va & (AGX_UAT_PAGE - 1));
+			ret = 0;
+		}
+	}
+	memunmap((void *)pt);
+	if (ret)
+		ret = agx_space_translate(&adev->fw_space, va, pa);
+	return ret;
+}
+
+u64 agx_fw_text(struct agx_device *adev)
+{
+	struct resource *r = &adev->region[AGX_REGION_PAGETABLES];
+	u64 text = adev->region[AGX_REGION_FW_TEXT].start, va = 0;
 	const u64 *pt, *l2, *l3;
 	int i, j, k;
 
 	pt = memremap(r->start, resource_size(r), MEMREMAP_WC);
 	if (!pt)
-		return;
-	for (i = 0; i < AGX_ROOT_ENTRIES; i++) {
+		return 0;
+	for (i = 0; !va && i < AGX_ROOT_ENTRIES; i++) {
 		l2 = agx_pt_table(r, pt, READ_ONCE(pt[i]));
-		for (j = 0; l2 && j < AGX_TABLE_ENTRIES; j++) {
+		for (j = 0; !va && l2 && j < AGX_TABLE_ENTRIES; j++) {
 			l3 = agx_pt_table(r, pt, READ_ONCE(l2[j]));
-			for (k = 0; l3 && k < AGX_TABLE_ENTRIES; k++) {
+			for (k = 0; !va && l3 && k < AGX_TABLE_ENTRIES; k++) {
 				u64 e = READ_ONCE(l3[k]);
 
-				if ((e & AGX_PTE_VALID) == AGX_PTE_VALID && (e & AGX_PTE_ADDR) == text) {
-					dev_info(adev->dev, "firmware text at VA %#llx\n",
-						 AGX_FW_VA_BASE + ((u64)i << 36) + ((u64)j << 25) +
-						 ((u64)k << 14));
-					memunmap((void *)pt);
-					return;
-				}
+				if ((e & AGX_PTE_VALID) == AGX_PTE_VALID && (e & AGX_PTE_ADDR) == text)
+					va = AGX_FW_VA_BASE + ((u64)i << 36) + ((u64)j << 25) +
+					     ((u64)k << 14);
 			}
 		}
 	}
 	memunmap((void *)pt);
+	return va;
+}
+
+static void agx_log_fw_text(struct agx_device *adev)
+{
+	u64 va = agx_fw_text(adev);
+
+	if (va)
+		dev_info(adev->dev, "firmware text at VA %#llx\n", va);
 }
 
 static void agx_observe(struct agx_device *adev)

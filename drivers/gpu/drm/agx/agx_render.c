@@ -32,9 +32,9 @@
 #define AGX_RDR_TVB_STRIDE	0x40000
 #define AGX_RDR_SUPPORT		(AGX_H + 0x230000000ULL)
 #define AGX_RDR_SUPPORT_SHARED	(AGX_H + 0x231000000ULL)
-#define AGX_RDR_EMPTY		(AGX_H + 0xc0602800ULL)
 #define AGX_RDR_SLOT(id)	((id) + 4)
 
+#define AGX_RP_EXTRA		0x0ULL
 #define AGX_RP_DIRECTORY	0x35d8000ULL
 #define AGX_RP_TABLE		(AGX_RP_DIRECTORY + 0x408000ULL)
 #define AGX_RP_BUFFERS		(AGX_RP_TABLE + 0x18000ULL)
@@ -133,6 +133,10 @@ MODULE_PARM_DESC(render_alias, "client view of the TA and fragment Work pages: r
 static char *render_pages = "rw";
 module_param(render_pages, charp, 0444);
 MODULE_PARM_DESC(render_pages, "client view of the firmware's tiler page list: rw (default; the tiler writes it through the client context), ro, none");
+
+static unsigned int tvb_blocks = AGX_TVB_BLOCKS;
+module_param(tvb_blocks, uint, 0444);
+MODULE_PARM_DESC(tvb_blocks, "initial tiler blocks of 128 KiB per GPU context (11 to 352, default 11)");
 
 static const u64 agx_rdr_view_prot[] = {
 	[AGX_RDR_VIEW_RW] = AGX_PROT_GPU_SHARED_RW,
@@ -319,15 +323,20 @@ static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_
 		.pages = tvb + AGX_TVB_PAGES,
 		.pool_slots = AGX_TVB_POOL_SLOTS,
 		.slot = AGX_RDR_SLOT(c->id),
+		.nr_blocks = c->blocks,
+		.extra_id = (c->private + AGX_RP_EXTRA - AGX_CONTEXT_BASE) / AGX_TVB_ID_UNIT,
 	};
 	ret = c->alloc(c->alloc_ctx, AGX_TVB_POOL_SLOTS, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW,
 		       NULL) ?:
 	      c->alloc(c->alloc_ctx, AGX_TVB_CYCLE, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW, NULL);
 	if (ret)
 		return ret;
-	for (i = 0; i < AGX_TVB_BLOCKS; i++) {
-		ret = c->alloc(c->alloc_ctx, AGX_TVB_BLOCK_BASE + (u64)i * AGX_TVB_BLOCK_STRIDE,
-			       AGX_TVB_BLOCK_SIZE, AGX_PROT_GPU_SHARED_RW, NULL);
+	for (i = 0; i < c->blocks; i++) {
+		u64 va = i < AGX_TVB_BLOCKS ?
+			 AGX_TVB_BLOCK_BASE + (u64)i * AGX_TVB_BLOCK_STRIDE :
+			 c->private + AGX_RP_EXTRA + (u64)(i - AGX_TVB_BLOCKS) * AGX_TVB_BLOCK_STRIDE;
+
+		ret = c->alloc(c->alloc_ctx, va, AGX_TVB_BLOCK_SIZE, AGX_PROT_GPU_SHARED_RW, NULL);
 		if (ret)
 			return ret;
 	}
@@ -344,7 +353,7 @@ static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_
 			return ret;
 	}
 	ops->buffer_descriptor(adev->slot_table + t->slot * 16, AGX_TVB_PAGE_ALIAS,
-			       AGX_TVB_NR_PAGES);
+			       c->blocks * AGX_TVB_BLOCK_PAGES);
 	return 0;
 }
 
@@ -368,6 +377,7 @@ int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space 
 	c->private = private;
 	c->context = context;
 	c->id = id;
+	c->blocks = clamp_t(unsigned int, tvb_blocks, AGX_TVB_BLOCKS, AGX_TVB_MAX_BLOCKS);
 	mutex_lock(&adev->render_lock);
 	ret = agx_rfw_get(adev, id, &f) ?:
 	      agx_rctx_pool(adev, c, f) ?:
@@ -639,7 +649,7 @@ static void agx_render_hw(struct agx_device *adev, const struct agx_rargs *a,
 		.time_end = l->fragment.pointers_va + AGX_RDR_FRAGMENT_END,
 		.pool = c->tvb.manager,
 		.scene = c->tvb.scenes + (u64)j->scene * AGX_TVB_SCENE_RECORD,
-		.empty = AGX_RDR_EMPTY,
+		.empty = c->tvb.scenes + AGX_NR_SCENES * AGX_TVB_SCENE_RECORD,
 		.support = AGX_RDR_SUPPORT + (u64)c->id * AGX_UAT_PAGE,
 		.pool_slot = c->tvb.slot,
 		.context = c->context,
@@ -683,7 +693,7 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 	ops->ta_microsequence(w->work + AGX_RW_TA_MSQ, &hw);
 	ops->fragment_microsequence(w->work + AGX_RW_FRAGMENT_MSQ, &hw);
 	if (!c->initialized) {
-		ops->ta_prelude(w->work + AGX_RW_TA_PRELUDE, &hw, AGX_TVB_BLOCKS);
+		ops->ta_prelude(w->work + AGX_RW_TA_PRELUDE, &hw, c->blocks);
 		entries[0][count[0]++] = AGX_RW_TA_PRELUDE;
 	}
 	entries[0][count[0]++] = AGX_RW_TA;
@@ -786,6 +796,84 @@ bool agx_render_released(struct agx_device *adev, const struct agx_rargs *a,
 	return done;
 }
 
+static int agx_fw_peek(struct agx_device *adev, u64 va, void *out, size_t len)
+{
+	while (len) {
+		size_t n = min_t(size_t, len, AGX_UAT_PAGE - (va & (AGX_UAT_PAGE - 1)));
+		void *p;
+		u64 pa;
+		int ret;
+
+		ret = agx_fw_translate(adev, va, &pa);
+		if (ret)
+			return ret;
+		p = memremap(pa, n, MEMREMAP_WB);
+		if (!p)
+			return -ENOMEM;
+		memcpy(out, p, n);
+		memunmap(p);
+		va += n;
+		out += n;
+		len -= n;
+	}
+	return 0;
+}
+
+static u64 agx_fw_q(struct agx_device *adev, u64 va)
+{
+	u64 v = 0;
+
+	if (agx_fw_peek(adev, va, &v, sizeof(v)))
+		dev_info(adev->dev, "fw peek %#llx failed\n", va);
+	return le64_to_cpu(v);
+}
+
+static void agx_fw_show(struct agx_device *adev, const char *what, u64 va, size_t len)
+{
+	u8 buf[0x200];
+	char prefix[48];
+
+	len = min(len, sizeof(buf));
+	if (agx_fw_peek(adev, va, buf, len)) {
+		dev_info(adev->dev, "fw %s at %#llx: unmapped\n", what, va);
+		return;
+	}
+	snprintf(prefix, sizeof(prefix), "agx fw %s %llx: ", what, va);
+	print_hex_dump(KERN_INFO, prefix, DUMP_PREFIX_OFFSET, 16, 4, buf, len, false);
+}
+
+static void agx_render_fw_state(struct agx_device *adev, u32 slot)
+{
+	u64 base = agx_fw_text(adev), p, q = 0, r, s;
+	int i;
+
+	dev_info(adev->dev, "fw image at %#llx\n", base);
+	if (!base)
+		return;
+	p = agx_fw_q(adev, base + 0x12a750);
+	agx_fw_show(adev, "pending", base + 0xc1c90, 0x40);
+	agx_fw_show(adev, "subpipes", base + 0xc1dc8, 0x40);
+	if (p) {
+		q = agx_fw_q(adev, p + 0x254);
+		dev_info(adev->dev, "fw state P %#llx Q %#llx\n", p, q);
+	}
+	if (q) {
+		agx_fw_show(adev, "Q", q, 0xd0);
+		agx_fw_show(adev, "Q slots", q + 0x604, 0x200);
+		dev_info(adev->dev, "fw slot %u growth word %#llx\n", slot,
+			 agx_fw_q(adev, q + 0x604 + slot * 8));
+	}
+	for (i = 0; i < 8; i++) {
+		r = agx_fw_q(adev, base + 0xc1dc8 + i * 8);
+		if (!r)
+			continue;
+		agx_fw_show(adev, "subpipe", r, 0x60);
+		s = agx_fw_q(adev, r + 16) & ~0x1fULL;
+		if (s)
+			agx_fw_show(adev, "subpipe ctx", s, 0x80);
+	}
+}
+
 static void agx_render_events(struct agx_device *adev)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
@@ -829,7 +917,19 @@ void agx_render_report(struct agx_device *adev, const struct agx_rargs *a,
 			       meta + AGX_META_FRAGMENT_STATUS - 0x40, 0x80, false);
 		print_hex_dump(KERN_INFO, "agx shared: ", DUMP_PREFIX_OFFSET, 16, 4,
 			       t->work->shared + AGX_RS_TA_STAMP, 0x90, false);
+		print_hex_dump(KERN_INFO, "agx tvb manager: ", DUMP_PREFIX_OFFSET, 16, 4,
+			       f->low + AGX_TVB_MANAGER, 0xa0, false);
+		print_hex_dump(KERN_INFO, "agx tvb control: ", DUMP_PREFIX_OFFSET, 16, 4,
+			       f->low + AGX_TVB_CONTROL, 0x70, false);
+		print_hex_dump(KERN_INFO, "agx tvb scene: ", DUMP_PREFIX_OFFSET, 16, 4,
+			       f->low + AGX_TVB_SCENES + t->scene * AGX_TVB_SCENE_RECORD,
+			       AGX_TVB_SCENE_RECORD, false);
+		print_hex_dump(KERN_INFO, "agx tvb scene list: ", DUMP_PREFIX_OFFSET, 16, 4,
+			       f->low + AGX_TVB_SCENE_LIST, 0x40, false);
+		print_hex_dump(KERN_INFO, "agx tvb blocks: ", DUMP_PREFIX_OFFSET, 16, 4, f->high,
+			       0x60, false);
 		agx_render_events(adev);
+		agx_render_fw_state(adev, c->tvb.slot);
 	}
 }
 
@@ -855,8 +955,8 @@ static int agx_rdr_setup(struct agx_device *adev)
 	      agx_rlanes_init(adev, &r->lanes, &r->rctx, 0, AGX_RDR_UUID_TA, AGX_RDR_UUID_FRAGMENT);
 	if (ret)
 		return ret;
-	dev_info(adev->dev, "render views: Work alias %s, tiler page list %s\n", render_alias,
-		 render_pages);
+	dev_info(adev->dev, "render views: Work alias %s, tiler page list %s; %u tiler blocks\n",
+		 render_alias, render_pages, r->rctx.blocks);
 	adev->rdr = r;
 	return 0;
 }

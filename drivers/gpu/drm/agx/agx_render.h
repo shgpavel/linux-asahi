@@ -32,6 +32,7 @@ struct agx_rctx {
 	u32 submitted;
 	u32 counted;
 	u32 next_scene;
+	u32 blocks;
 	bool initialized;
 };
 
