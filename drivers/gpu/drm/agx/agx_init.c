@@ -274,7 +274,6 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	      agx_place(adev, AGX_ARENA_RW, 0xc000, &unused, &va->trace_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0x8000, &unused, &va->stats_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0x7c000, &unused, &va->channel15) ?:
-	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &adev->timestamps, &va->timestamps) ?:
 	      agx_place(adev, AGX_ARENA_PRIV, s->main, &mem.main, &va->main) ?:
 	      agx_place(adev, AGX_ARENA_PRIV, s->hwdata, &mem.hwdata, &va->hwdata) ?:
 	      agx_place(adev, AGX_ARENA_PRIV, s->power, &mem.power, &va->power) ?:
@@ -282,6 +281,12 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	      agx_place(adev, AGX_ARENA_PRIV, s->control_ring, &mem.control_ring, &va->control_ring) ?:
 	      agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &unused, &va->power_aux) ?:
 	      agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &unused, &va->region_2c8);
+	if (ret)
+		return ret;
+	va->timestamps = AGX_TIMESTAMP_BASE;
+	adev->ts_next = AGX_UAT_PAGE;
+	ret = agx_alloc_at(adev, &adev->fw_space, va->timestamps, AGX_UAT_PAGE, AGX_PROT_FW_SHARED_RW,
+			   &adev->timestamps, NULL);
 	if (ret)
 		return ret;
 	for (i = 0; i < ARRAY_SIZE(va->stats); i++) {

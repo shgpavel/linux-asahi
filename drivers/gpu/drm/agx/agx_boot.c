@@ -304,7 +304,9 @@ int agx_boot(struct agx_device *adev, enum agx_stop stop)
 	}
 	if (stop >= AGX_STOP_DISPATCH) {
 		ret = agx_dispatch(adev);
-		if (ret)
+		if (ret == -ENOENT && stop > AGX_STOP_DISPATCH)
+			dev_info(dev, "no captured dispatch installed, skipping its self-test\n");
+		else if (ret)
 			return agx_wedge(adev, "dispatch", ret);
 	}
 	if (stop >= AGX_STOP_UAPI) {

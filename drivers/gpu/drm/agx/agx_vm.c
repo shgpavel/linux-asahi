@@ -232,8 +232,30 @@ static int agx_vm_unbind(struct agx_vm *vm, u64 addr, u64 end)
 	return 0;
 }
 
+static int agx_vm_map_single(struct agx_vm *vm, struct sg_table *sgt, u64 offset, u64 range,
+			     u64 addr, u64 prot)
+{
+	struct sg_dma_page_iter it;
+	u64 off;
+	int ret;
+
+	for_each_sgtable_dma_page(sgt, &it, offset / AGX_UAT_PAGE) {
+		for (off = 0; off < range; off += AGX_UAT_PAGE) {
+			ret = agx_space_map(&vm->low, addr + off, sg_page_iter_dma_address(&it),
+					    AGX_UAT_PAGE, prot);
+			if (ret) {
+				if (off)
+					agx_space_unmap(&vm->low, addr, off);
+				return ret;
+			}
+		}
+		return 0;
+	}
+	return -EINVAL;
+}
+
 static int agx_vm_map(struct agx_vm *vm, struct drm_gem_object *obj, u64 offset, u64 range,
-		      u64 addr, u64 prot)
+		      u64 addr, u64 prot, bool single)
 {
 	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
 	struct sg_dma_page_iter it;
@@ -250,6 +272,14 @@ static int agx_vm_map(struct agx_vm *vm, struct drm_gem_object *obj, u64 offset,
 	if (!m)
 		return -ENOMEM;
 
+	if (single) {
+		ret = agx_vm_map_single(vm, sgt, offset, range, addr, prot);
+		if (ret) {
+			kfree(m);
+			return ret;
+		}
+		goto done;
+	}
 	for_each_sgtable_dma_page(sgt, &it, first) {
 		if (first + mapped >= last)
 			break;
@@ -267,6 +297,7 @@ static int agx_vm_map(struct agx_vm *vm, struct drm_gem_object *obj, u64 offset,
 		kfree(m);
 		return ret;
 	}
+done:
 	drm_gem_object_get(obj);
 	m->obj = obj;
 	m->va = addr;
@@ -279,14 +310,16 @@ static int agx_vm_map(struct agx_vm *vm, struct drm_gem_object *obj, u64 offset,
 int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle, u64 offset,
 		u64 range, u64 addr)
 {
-	u32 known = DRM_ASAHI_BIND_UNBIND | DRM_ASAHI_BIND_READ | DRM_ASAHI_BIND_WRITE;
+	u32 known = DRM_ASAHI_BIND_UNBIND | DRM_ASAHI_BIND_READ | DRM_ASAHI_BIND_WRITE |
+		    DRM_ASAHI_BIND_SINGLE_PAGE;
+	bool single = flags & DRM_ASAHI_BIND_SINGLE_PAGE;
 	struct drm_gem_object *obj;
 	u64 end = addr + range;
 	u64 prot;
 	int ret;
 
-	if (flags & ~known)
-		return flags & DRM_ASAHI_BIND_SINGLE_PAGE ? -EOPNOTSUPP : -EINVAL;
+	if (flags & ~known || (single && flags & DRM_ASAHI_BIND_UNBIND))
+		return -EINVAL;
 	if (!range || (addr | range | offset) & (AGX_UAT_PAGE - 1) || end < addr ||
 	    agx_vm_reserved(vm, addr, end))
 		return -EINVAL;
@@ -305,13 +338,14 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 		ret = -ENOENT;
 		goto out;
 	}
-	if (offset + range > obj->size || offset + range < offset) {
+	if ((single ? offset + AGX_UAT_PAGE : offset + range) > obj->size ||
+	    offset + range < offset) {
 		drm_gem_object_put(obj);
 		ret = -EINVAL;
 		goto out;
 	}
 	prot = flags & DRM_ASAHI_BIND_WRITE ? AGX_PROT_GPU_SHARED_RW : AGX_PROT_GPU_SHARED_RO;
-	ret = agx_vm_map(vm, obj, offset, range, addr, prot);
+	ret = agx_vm_map(vm, obj, offset, range, addr, prot, single);
 	drm_gem_object_put(obj);
 out:
 	mutex_unlock(&vm->lock);

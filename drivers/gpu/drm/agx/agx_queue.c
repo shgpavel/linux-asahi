@@ -204,6 +204,8 @@ static void agx_free_job(struct drm_sched_job *sj)
 
 	drm_sched_job_cleanup(sj);
 	agx_job_uncount(job);
+	agx_ts_put(job->ts[0]);
+	agx_ts_put(job->ts[1]);
 	if (job->done_init)
 		dma_fence_put(job->done);
 	else
@@ -310,12 +312,45 @@ void agx_queue_put(struct agx_queue *q)
 	kref_put(&q->ref, agx_queue_release);
 }
 
-static int agx_parse_compute(struct agx_queue *q, const void *payload, u32 size,
-			     struct agx_cdm_args *a)
+struct agx_cmd {
+	struct agx_cdm_args args;
+	struct agx_ts *ts[2];
+};
+
+static int agx_parse_time(struct agx_file *f, const struct drm_asahi_timestamp *t,
+			  struct agx_ts **ts, u64 *va)
 {
+	struct agx_ts *o;
+
+	if (!t->handle) {
+		if (t->offset)
+			return -EINVAL;
+		return 0;
+	}
+	if (t->offset % sizeof(u64))
+		return -EINVAL;
+	xa_lock(&f->objects);
+	o = xa_load(&f->objects, t->handle);
+	if (o)
+		kref_get(&o->ref);
+	xa_unlock(&f->objects);
+	if (!o)
+		return -ENOENT;
+	*ts = o;
+	if (t->offset + sizeof(u64) > o->size)
+		return -EINVAL;
+	*va = o->va + t->offset;
+	return 0;
+}
+
+static int agx_parse_compute(struct agx_queue *q, struct agx_file *f, const void *payload,
+			     u32 size, struct agx_cmd *cmd)
+{
+	struct agx_cdm_args *a = &cmd->args;
 	struct drm_asahi_cmd_compute c = {};
 	const u8 *tail = payload;
 	u32 i;
+	int ret;
 
 	for (i = sizeof(c); i < size; i++)
 		if (tail[i])
@@ -323,7 +358,7 @@ static int agx_parse_compute(struct agx_queue *q, const void *payload, u32 size,
 	memcpy(&c, payload, min_t(u32, size, sizeof(c)));
 	if (c.flags)
 		return -EINVAL;
-	if (c.helper.binary || c.helper.cfg || c.ts.start.handle || c.ts.end.handle)
+	if (c.helper.binary || c.helper.cfg)
 		return -EOPNOTSUPP;
 	if (!c.cdm_ctrl_stream_base || c.cdm_ctrl_stream_base & 3 ||
 	    c.cdm_ctrl_stream_end <= c.cdm_ctrl_stream_base || c.cdm_ctrl_stream_end & 3 ||
@@ -339,11 +374,14 @@ static int agx_parse_compute(struct agx_queue *q, const void *payload, u32 size,
 	a->stream_end = c.cdm_ctrl_stream_end;
 	a->samplers = c.sampler_heap;
 	a->nr_samplers = c.sampler_count;
-	return 0;
+	ret = agx_parse_time(f, &c.ts.start, &cmd->ts[0], &a->time_start);
+	if (!ret)
+		ret = agx_parse_time(f, &c.ts.end, &cmd->ts[1], &a->time_end);
+	return ret;
 }
 
-static int agx_parse(struct agx_queue *q, const void *cmds, u32 size, struct agx_cdm_args *out,
-		     unsigned int *n)
+static int agx_parse(struct agx_queue *q, struct agx_file *f, const void *cmds, u32 size,
+		     struct agx_cmd *out, unsigned int *n)
 {
 	u32 off = 0;
 	int ret;
@@ -362,10 +400,10 @@ static int agx_parse(struct agx_queue *q, const void *cmds, u32 size, struct agx
 		case DRM_ASAHI_CMD_COMPUTE:
 			if (*n == AGX_MAX_COMMANDS)
 				return -EINVAL;
-			ret = agx_parse_compute(q, h + 1, payload, &out[*n]);
+			ret = agx_parse_compute(q, f, h + 1, payload, &out[*n]);
+			(*n)++;
 			if (ret)
 				return ret;
-			(*n)++;
 			break;
 		case DRM_ASAHI_SET_VERTEX_ATTACHMENTS:
 		case DRM_ASAHI_SET_FRAGMENT_ATTACHMENTS:
@@ -406,7 +444,7 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 {
 	const struct drm_asahi_sync *s = syncs;
 	struct agx_job *jobs[AGX_MAX_COMMANDS] = {};
-	struct agx_cdm_args *args;
+	struct agx_cmd *args;
 	struct agx_out_sync *o;
 	struct dma_fence *last = NULL;
 	unsigned int n, i;
@@ -419,7 +457,7 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 		kfree(o);
 		return -ENOMEM;
 	}
-	ret = agx_parse(q, cmds, size, args, &n);
+	ret = agx_parse(q, file->driver_priv, cmds, size, args, &n);
 	if (ret)
 		goto out_args;
 
@@ -465,7 +503,10 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 		}
 		INIT_LIST_HEAD(&jobs[i]->flight);
 		jobs[i]->q = q;
-		jobs[i]->args = args[i];
+		jobs[i]->args = args[i].args;
+		jobs[i]->ts[0] = args[i].ts[0];
+		jobs[i]->ts[1] = args[i].ts[1];
+		args[i].ts[0] = args[i].ts[1] = NULL;
 	}
 	for (i = 0; i < in; i++) {
 		ret = drm_sched_job_add_syncobj_dependency(&jobs[0]->base, file, s[i].handle,
@@ -506,6 +547,8 @@ out_jobs:
 		if (!jobs[i])
 			continue;
 		drm_sched_job_cleanup(&jobs[i]->base);
+		agx_ts_put(jobs[i]->ts[0]);
+		agx_ts_put(jobs[i]->ts[1]);
 		kfree(jobs[i]->done);
 		kfree(jobs[i]);
 	}
@@ -513,6 +556,10 @@ out_syncs:
 	agx_out_syncs_put(o, out);
 	o = NULL;
 out_args:
+	for (i = 0; i < AGX_MAX_COMMANDS; i++) {
+		agx_ts_put(args[i].ts[0]);
+		agx_ts_put(args[i].ts[1]);
+	}
 	kfree(o);
 	kfree(args);
 	return ret;
