@@ -9,6 +9,7 @@ agx-y := \
 	agx_drm.o \
 	agx_vm.o \
 	agx_queue.o \
+	agx_ts.o \
 	agx_uat.o \
 	agx_board.o \
 	fw/desc_27_0_1.o \

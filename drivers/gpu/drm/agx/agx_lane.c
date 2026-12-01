@@ -234,8 +234,8 @@ static int agx_cdm_encode(struct agx_device *adev, const struct agx_cdm_args *a,
 	memset(w->save, 0, AGX_UAT_PAGE);
 	agx_wr32(w->work + AGX_WORK_THRESHOLD, 1);
 	agx_wr32(w->shared, stamp - AGX_STAMP_STEP);
-	agx_wr64(w->shared + AGX_WORK_USER_TIME, a->times);
-	agx_wr64(w->shared + AGX_WORK_USER_TIME + 8, a->times ? a->times + 8 : 0);
+	agx_wr64(w->shared + AGX_WORK_USER_TIME, a->time_start);
+	agx_wr64(w->shared + AGX_WORK_USER_TIME + 8, a->time_end);
 	return 0;
 }
 

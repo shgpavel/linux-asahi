@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include <linux/scatterlist.h>
+#include <linux/slab.h>
+#include <asm/tlbflush.h>
+#include <drm/drm_file.h>
+#include <drm/drm_gem.h>
+#include <drm/drm_gem_shmem_helper.h>
+
+#include "agx_device.h"
+#include "agx_uapi.h"
+
+static void agx_ts_flush(void)
+{
+	wmb();
+	dsb(sy);
+	__tlbi(aside1os, 0);
+	dsb(sy);
+	isb();
+}
+
+int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 offset, u64 range,
+		struct agx_ts **out)
+{
+	struct sg_dma_page_iter it;
+	struct drm_gem_object *obj;
+	struct sg_table *sgt;
+	struct agx_ts *ts;
+	u64 first = offset / AGX_UAT_PAGE, last = (offset + range) / AGX_UAT_PAGE, mapped = 0;
+	int ret = 0;
+
+	if (!range || (offset | range) & (AGX_UAT_PAGE - 1) || offset + range < offset)
+		return -EINVAL;
+	obj = drm_gem_object_lookup(file, handle);
+	if (!obj)
+		return -ENOENT;
+	if (offset + range > obj->size) {
+		ret = -EINVAL;
+		goto put;
+	}
+	sgt = drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(obj));
+	if (IS_ERR(sgt)) {
+		ret = PTR_ERR(sgt);
+		goto put;
+	}
+	ts = kzalloc(sizeof(*ts), GFP_KERNEL);
+	if (!ts) {
+		ret = -ENOMEM;
+		goto put;
+	}
+
+	mutex_lock(&adev->arena_lock);
+	if (adev->ts_next + range > AGX_TIMESTAMP_SIZE) {
+		ret = -ENOSPC;
+		goto unlock;
+	}
+	ts->va = AGX_TIMESTAMP_BASE + adev->ts_next;
+	for_each_sgtable_dma_page(sgt, &it, first) {
+		if (first + mapped >= last)
+			break;
+		ret = agx_space_map(&adev->fw_space, ts->va + mapped * AGX_UAT_PAGE,
+				    sg_page_iter_dma_address(&it), AGX_UAT_PAGE,
+				    AGX_PROT_FW_SHARED_RW);
+		if (ret)
+			break;
+		mapped++;
+	}
+	if (!ret && first + mapped != last)
+		ret = -EINVAL;
+	if (ret) {
+		if (mapped)
+			agx_space_unmap(&adev->fw_space, ts->va, mapped * AGX_UAT_PAGE);
+		goto unlock;
+	}
+	adev->ts_next += range;
+	mutex_unlock(&adev->arena_lock);
+	agx_ts_flush();
+
+	kref_init(&ts->ref);
+	ts->adev = adev;
+	ts->obj = obj;
+	ts->size = range;
+	*out = ts;
+	return 0;
+
+unlock:
+	mutex_unlock(&adev->arena_lock);
+	kfree(ts);
+put:
+	drm_gem_object_put(obj);
+	return ret;
+}
+
+static void agx_ts_release(struct kref *ref)
+{
+	struct agx_ts *ts = container_of(ref, struct agx_ts, ref);
+	struct agx_device *adev = ts->adev;
+
+	mutex_lock(&adev->arena_lock);
+	agx_space_unmap(&adev->fw_space, ts->va, ts->size);
+	mutex_unlock(&adev->arena_lock);
+	agx_ts_flush();
+	drm_gem_object_put(ts->obj);
+	kfree(ts);
+}
+
+void agx_ts_put(struct agx_ts *ts)
+{
+	if (ts)
+		kref_put(&ts->ref, agx_ts_release);
+}

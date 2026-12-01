@@ -65,7 +65,8 @@ struct agx_cdm_args {
 	u64 stream_end;
 	u64 samplers;
 	u32 nr_samplers;
-	u64 times;
+	u64 time_start;
+	u64 time_end;
 	u32 context;
 };
 

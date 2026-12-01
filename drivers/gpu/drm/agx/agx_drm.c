@@ -182,9 +182,38 @@ static int agx_ioctl_gem_mmap_offset(struct drm_device *drm, void *data, struct 
 	return ret;
 }
 
-static int agx_ioctl_unsupported(struct drm_device *drm, void *data, struct drm_file *file)
+static int agx_ioctl_gem_bind_object(struct drm_device *drm, void *data, struct drm_file *file)
 {
-	return -EOPNOTSUPP;
+	struct agx_file *f = file->driver_priv;
+	struct drm_asahi_gem_bind_object *a = data;
+	struct agx_ts *ts;
+	u32 id;
+	int ret;
+
+	if (a->vm_id || a->pad || a->flags != DRM_ASAHI_BIND_OBJECT_USAGE_TIMESTAMPS)
+		return -EINVAL;
+	switch (a->op) {
+	case DRM_ASAHI_BIND_OBJECT_OP_BIND:
+		ret = agx_ts_bind(to_agx(drm), file, a->handle, a->offset, a->range, &ts);
+		if (ret)
+			return ret;
+		ret = xa_alloc(&f->objects, &id, ts, xa_limit_32b, GFP_KERNEL);
+		if (ret) {
+			agx_ts_put(ts);
+			return ret;
+		}
+		a->object_handle = id;
+		return 0;
+	case DRM_ASAHI_BIND_OBJECT_OP_UNBIND:
+		if (a->handle || a->offset || a->range)
+			return -EINVAL;
+		ts = xa_erase(&f->objects, a->object_handle);
+		if (!ts)
+			return -ENOENT;
+		agx_ts_put(ts);
+		return 0;
+	}
+	return -EINVAL;
 }
 
 static int agx_ioctl_queue_create(struct drm_device *drm, void *data, struct drm_file *file)
@@ -281,7 +310,7 @@ static const struct drm_ioctl_desc agx_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(ASAHI_VM_BIND, agx_ioctl_vm_bind, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(ASAHI_GEM_CREATE, agx_ioctl_gem_create, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(ASAHI_GEM_MMAP_OFFSET, agx_ioctl_gem_mmap_offset, DRM_RENDER_ALLOW),
-	DRM_IOCTL_DEF_DRV(ASAHI_GEM_BIND_OBJECT, agx_ioctl_unsupported, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(ASAHI_GEM_BIND_OBJECT, agx_ioctl_gem_bind_object, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(ASAHI_QUEUE_CREATE, agx_ioctl_queue_create, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(ASAHI_QUEUE_DESTROY, agx_ioctl_queue_destroy, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(ASAHI_SUBMIT, agx_ioctl_submit, DRM_RENDER_ALLOW),
@@ -299,6 +328,7 @@ static int agx_drm_open(struct drm_device *drm, struct drm_file *file)
 	f->adev = to_agx(drm);
 	xa_init_flags(&f->vms, XA_FLAGS_ALLOC1);
 	xa_init_flags(&f->queues, XA_FLAGS_ALLOC1);
+	xa_init_flags(&f->objects, XA_FLAGS_ALLOC1);
 	file->driver_priv = f;
 	return 0;
 }
@@ -308,6 +338,7 @@ static void agx_drm_postclose(struct drm_device *drm, struct drm_file *file)
 	struct agx_file *f = file->driver_priv;
 	struct agx_queue *q;
 	struct agx_vm *vm;
+	struct agx_ts *ts;
 	unsigned long id;
 
 	xa_for_each(&f->queues, id, q)
@@ -316,6 +347,9 @@ static void agx_drm_postclose(struct drm_device *drm, struct drm_file *file)
 	xa_for_each(&f->vms, id, vm)
 		agx_vm_put(vm);
 	xa_destroy(&f->vms);
+	xa_for_each(&f->objects, id, ts)
+		agx_ts_put(ts);
+	xa_destroy(&f->objects);
 	kfree(f);
 }
 

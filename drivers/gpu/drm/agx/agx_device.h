@@ -59,6 +59,8 @@ enum agx_rx {
 };
 
 #define AGX_EVENT_RING_SIZE	0x8000
+#define AGX_TIMESTAMP_BASE	0xfffffc2300000000ULL
+#define AGX_TIMESTAMP_SIZE	0x4000000ULL
 #define AGX_EVENT_ENTRIES	256
 
 enum agx_arena {
@@ -98,6 +100,7 @@ struct agx_device {
 	bool opening_event;
 	void *timestamps;
 	u64 timestamps_va;
+	u64 ts_next;
 	void *boot_pointers;
 	u64 boot_queue;
 	atomic_t messages;

@@ -63,12 +63,21 @@ struct agx_queue {
 	u64 seqno;
 };
 
+struct agx_ts {
+	struct kref ref;
+	struct agx_device *adev;
+	struct drm_gem_object *obj;
+	u64 va;
+	u64 size;
+};
+
 struct agx_job {
 	struct drm_sched_job base;
 	struct agx_queue *q;
 	struct dma_fence *done;
 	struct agx_cdm_args args;
 	struct agx_cdm_ticket ticket;
+	struct agx_ts *ts[2];
 	struct list_head flight;
 	unsigned long published;
 	bool counted;
@@ -79,6 +88,7 @@ struct agx_file {
 	struct agx_device *adev;
 	struct xarray vms;
 	struct xarray queues;
+	struct xarray objects;
 };
 
 int agx_uapi_register(struct agx_device *adev);
@@ -96,5 +106,8 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm);
 void agx_queue_put(struct agx_queue *q);
 int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
 		     const void *syncs, u32 in, u32 out);
+int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 offset, u64 range,
+		struct agx_ts **out);
+void agx_ts_put(struct agx_ts *ts);
 
 #endif

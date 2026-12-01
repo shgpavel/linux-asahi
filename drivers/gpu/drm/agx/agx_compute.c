@@ -111,7 +111,8 @@ static int agx_cdm_run(struct agx_device *adev, const struct agx_cdm_stream *str
 	if (n == AGX_CDM_JOBS)
 		return -ENOSPC;
 	a.work = &c->work[n];
-	a.times = c->times_va + n * 2 * sizeof(u64);
+	a.time_start = c->times_va + n * 2 * sizeof(u64);
+	a.time_end = a.time_start + sizeof(u64);
 	times = c->times + n * 2 * sizeof(u64);
 	memset(times, 0, 2 * sizeof(u64));
 	start = ktime_get();
