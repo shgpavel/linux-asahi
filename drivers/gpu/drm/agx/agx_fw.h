@@ -129,6 +129,8 @@ struct agx_fw_sizes {
 	u32 compute_microsequence;
 	u32 compute_support;
 	u32 compute_regs;
+	u32 ta_regs;
+	u32 fragment_regs;
 	u32 compute_regs_size;
 };
 
@@ -164,9 +166,23 @@ struct agx_channel_kick {
 struct agx_compute_pool {
 	u64 directory;
 	u64 shared_state;
+	u64 table;
 	u32 entries;
 	u32 pages;
 	u32 id;
+	u32 buffers;
+};
+
+struct agx_tvb_va {
+	u64 manager;
+	u64 scenes;
+	u64 control;
+	u64 scene_list;
+	u64 counter;
+	u64 blocks;
+	u64 pages;
+	u64 pool_slots;
+	u32 slot;
 };
 
 struct agx_flist_va {
@@ -230,6 +246,8 @@ struct agx_fw_ops {
 	void (*compute_microsequence)(void *out, const struct agx_compute *job,
 				      const struct agx_compute_hw *hw);
 	void (*compute_support)(void *out, const struct agx_compute_pool *pool);
+	void (*tvb_page)(void *out, const struct agx_tvb_va *tvb, u64 va);
+	void (*buffer_descriptor)(void *out, u64 page_list, u32 pages);
 };
 
 struct agx_fw {

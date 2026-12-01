@@ -309,6 +309,13 @@ int agx_boot(struct agx_device *adev, enum agx_stop stop)
 		else if (ret)
 			return agx_wedge(adev, "dispatch", ret);
 	}
+	if (stop >= AGX_STOP_RENDER) {
+		ret = agx_render(adev);
+		if (ret == -ENOENT && stop > AGX_STOP_RENDER)
+			dev_info(dev, "no captured render installed, skipping its self-test\n");
+		else if (ret)
+			return agx_wedge(adev, "render", ret);
+	}
 	if (stop >= AGX_STOP_UAPI) {
 		ret = agx_uapi_register(adev);
 		if (ret)

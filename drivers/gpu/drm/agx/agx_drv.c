@@ -42,6 +42,7 @@ const char * const agx_stop_names[AGX_NR_STOPS] = {
 	[AGX_STOP_BARRIER] = "barrier",
 	[AGX_STOP_COMPUTE] = "compute",
 	[AGX_STOP_DISPATCH] = "dispatch",
+	[AGX_STOP_RENDER] = "render",
 	[AGX_STOP_UAPI] = "uapi",
 };
 

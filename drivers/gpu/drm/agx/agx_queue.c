@@ -604,7 +604,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	adev->done_wq = alloc_ordered_workqueue("agx-done", WQ_HIGHPRI);
 	if (!adev->submit_wq || !adev->done_wq)
 		return -ENOMEM;
-	adev->next_uuid = 3;
+	adev->next_uuid = AGX_FIRST_QUEUE_UUID;
 	adev->debugfs = debugfs_create_dir("agx", NULL);
 	debugfs_create_file("rx", 0400, adev->debugfs, adev, &agx_rx_fops);
 	return 0;

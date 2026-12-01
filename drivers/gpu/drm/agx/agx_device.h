@@ -22,6 +22,7 @@
 #define AGX_EP_DOORBELL		0x21
 
 struct agx_cdm;
+struct agx_rdr;
 struct dentry;
 struct agx_fw;
 struct apple_rtkit;
@@ -47,6 +48,7 @@ enum agx_stop {
 	AGX_STOP_BARRIER,
 	AGX_STOP_COMPUTE,
 	AGX_STOP_DISPATCH,
+	AGX_STOP_RENDER,
 	AGX_STOP_UAPI,
 	AGX_NR_STOPS,
 };
@@ -96,6 +98,8 @@ struct agx_device {
 	void *flist;
 	void *aux;
 	struct agx_cdm *cdm;
+	struct agx_rdr *rdr;
+	void *slot_table;
 	void *rx_state[AGX_NR_RX];
 	void *event_ring;
 	bool opening_event;
@@ -136,6 +140,7 @@ int agx_flist(struct agx_device *adev);
 int agx_barrier(struct agx_device *adev);
 int agx_compute(struct agx_device *adev);
 int agx_dispatch(struct agx_device *adev);
+int agx_render(struct agx_device *adev);
 extern const struct drm_driver agx_drm_driver;
 int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot,
 		 void **cpu, u64 *pa);

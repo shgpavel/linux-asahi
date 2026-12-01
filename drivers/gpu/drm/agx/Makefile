@@ -5,6 +5,8 @@ agx-y := \
 	agx_boot.o \
 	agx_init.o \
 	agx_compute.o \
+	agx_payload.o \
+	agx_render.o \
 	agx_lane.o \
 	agx_drm.o \
 	agx_vm.o \

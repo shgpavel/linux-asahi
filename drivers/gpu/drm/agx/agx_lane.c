@@ -32,7 +32,6 @@
 #define AGX_WORK_USER_TIME	0x40
 #define AGX_LANE_JOBS		0x100
 #define AGX_LANE_CONTEXT	0x140
-#define AGX_LANE_STAMP		0x1040
 #define AGX_CLIENT_SCRATCH	AGX_UAT_PAGE
 #define AGX_CLIENT_MARKER	(AGX_CLIENT_SCRATCH + AGX_CDM_SCRATCH_SIZE)
 
@@ -69,12 +68,19 @@ static bool agx_stamp_reached(u32 stamp, u32 target)
 
 int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event)
 {
+	return agx_lane_setup(adev, l, uuid, event, true, NULL, -AGX_STAMP_STEP);
+}
+
+int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event, bool compute,
+		   const struct agx_lane *owner, u32 stamp)
+{
 	const struct agx_fw_ops *ops = adev->fw->ops;
 	struct agx_queue_va q = {
 		.uuid = uuid,
 		.priority = AGX_LANE_PRIORITY,
-		.compute = true,
+		.compute = compute,
 	};
+	u64 shared;
 	void *unused;
 	int ret;
 
@@ -91,16 +97,19 @@ int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 eve
 		return ret;
 	l->event = event;
 	l->published = 0;
+	shared = owner ? owner->pointers_va : l->pointers_va;
 	q.pointers = l->pointers_va;
 	q.ring = l->ring_va;
-	q.jobs = l->pointers_va + AGX_LANE_JOBS;
-	q.context = l->pointers_va + AGX_LANE_CONTEXT;
+	q.jobs = shared + AGX_LANE_JOBS;
+	q.context = shared + AGX_LANE_CONTEXT;
 	q.private = l->queue_va + adev->fw->sizes->queue;
 
 	ops->queue_pointers(l->pointers, AGX_LANE_RING_ENTRIES, 0);
-	ops->queue_jobs(l->pointers + AGX_LANE_JOBS, q.jobs);
-	ops->queue_context(l->pointers + AGX_LANE_CONTEXT);
-	agx_wr32(l->pointers + AGX_LANE_STAMP, -AGX_STAMP_STEP);
+	if (!owner) {
+		ops->queue_jobs(l->pointers + AGX_LANE_JOBS, q.jobs);
+		ops->queue_context(l->pointers + AGX_LANE_CONTEXT);
+	}
+	agx_wr32(l->pointers + AGX_LANE_STAMP, stamp);
 	return ops->queue(l->queue, &q);
 }
 

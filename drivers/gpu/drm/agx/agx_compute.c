@@ -12,6 +12,7 @@
 #include "agx_device.h"
 #include "agx_fw.h"
 #include "agx_lane.h"
+#include "agx_payload.h"
 #include "agx_uat.h"
 
 #define AGX_CDM_CONTEXT		1
@@ -29,8 +30,6 @@
 #define AGX_DISPATCH_SEED2	0x0badc0de
 #define AGX_DISPATCH_HASH	0x9e3779b1
 #define AGX_DISPATCH_SHOWN	4
-#define AGX_BIND_WRITE		BIT(2)
-#define AGX_BIND_KNOWN		(BIT(1) | BIT(2))
 
 struct agx_cdm {
 	struct agx_lane lane;
@@ -141,15 +140,6 @@ static int agx_cdm_run(struct agx_device *adev, const struct agx_cdm_stream *str
 	return 0;
 }
 
-static void agx_cdm_flush_tlb(void)
-{
-	wmb();
-	dsb(sy);
-	__tlbi(aside1os, AGX_ASID(AGX_CDM_CONTEXT));
-	dsb(sy);
-	isb();
-}
-
 int agx_compute(struct agx_device *adev)
 {
 	struct agx_cdm_stream empty = {
@@ -166,12 +156,7 @@ int agx_compute(struct agx_device *adev)
 }
 
 struct agx_dispatch_head {
-	__le32 magic;
-	__le32 version;
-	__le32 nr_objects;
-	__le32 nr_binds;
-	__le32 nr_chunks;
-	__le32 pad0;
+	struct agx_payload_head h;
 	__le64 stream;
 	__le64 stream_end;
 	__le64 samplers;
@@ -187,124 +172,7 @@ struct agx_dispatch_head {
 	__le32 guard;
 } __packed;
 
-struct agx_dispatch_bind {
-	__le32 object;
-	__le32 flags;
-	__le64 offset;
-	__le64 range;
-	__le64 va;
-} __packed;
-
-struct agx_dispatch_chunk {
-	__le32 object;
-	__le32 pad;
-	__le64 offset;
-	__le64 size;
-	__le64 data;
-} __packed;
-
-struct agx_dispatch {
-	const struct agx_dispatch_head *head;
-	const struct agx_dispatch_bind *binds;
-	unsigned int nr_objects;
-	unsigned int nr_binds;
-	void **cpu;
-	u64 *size;
-	u64 *pa;
-};
-
-static void *agx_dispatch_cpu(struct agx_dispatch *d, u64 va, u64 len)
-{
-	unsigned int i;
-
-	for (i = 0; i < d->nr_binds; i++) {
-		const struct agx_dispatch_bind *b = &d->binds[i];
-		u64 bva = le64_to_cpu(b->va), range = le64_to_cpu(b->range);
-
-		if (va >= bva && va + len <= bva + range)
-			return d->cpu[le32_to_cpu(b->object)] + le64_to_cpu(b->offset) + (va - bva);
-	}
-	return NULL;
-}
-
-static int agx_dispatch_load(struct agx_device *adev, const struct firmware *fw,
-			     struct agx_dispatch *d)
-{
-	const struct agx_dispatch_head *h = (const void *)fw->data;
-	const struct agx_dispatch_chunk *chunks;
-	const __le64 *sizes;
-	unsigned int i, nr_chunks;
-	size_t need;
-	dma_addr_t dma;
-
-	if (fw->size < sizeof(*h) || le32_to_cpu(h->magic) != AGX_DISPATCH_MAGIC ||
-	    le32_to_cpu(h->version) != 1)
-		return -EINVAL;
-	d->head = h;
-	d->nr_objects = le32_to_cpu(h->nr_objects);
-	d->nr_binds = le32_to_cpu(h->nr_binds);
-	nr_chunks = le32_to_cpu(h->nr_chunks);
-	need = sizeof(*h) + d->nr_objects * sizeof(u64) + d->nr_binds * sizeof(*d->binds) +
-	       nr_chunks * sizeof(*chunks);
-	if (d->nr_objects > 256 || d->nr_binds > 256 || nr_chunks > 4096 || fw->size < need)
-		return -EINVAL;
-	sizes = (const void *)(h + 1);
-	d->binds = (const void *)(sizes + d->nr_objects);
-	chunks = (const void *)(d->binds + d->nr_binds);
-
-	d->cpu = devm_kcalloc(adev->dev, d->nr_objects, sizeof(*d->cpu), GFP_KERNEL);
-	d->size = devm_kcalloc(adev->dev, d->nr_objects, sizeof(*d->size), GFP_KERNEL);
-	d->pa = devm_kcalloc(adev->dev, d->nr_objects, sizeof(*d->pa), GFP_KERNEL);
-	if (!d->cpu || !d->size || !d->pa)
-		return -ENOMEM;
-	for (i = 0; i < d->nr_objects; i++) {
-		d->size[i] = le64_to_cpu(sizes[i]);
-		if (!d->size[i] || d->size[i] % AGX_UAT_PAGE || d->size[i] > SZ_16M)
-			return -EINVAL;
-		d->cpu[i] = dma_alloc_coherent(adev->dev, d->size[i], &dma, GFP_KERNEL);
-		if (!d->cpu[i])
-			return -ENOMEM;
-		d->pa[i] = dma;
-	}
-	for (i = 0; i < nr_chunks; i++) {
-		const struct agx_dispatch_chunk *k = &chunks[i];
-		u32 o = le32_to_cpu(k->object);
-		u64 off = le64_to_cpu(k->offset), n = le64_to_cpu(k->size);
-		u64 data = le64_to_cpu(k->data);
-
-		if (o >= d->nr_objects || off + n > d->size[o] || data + n > fw->size)
-			return -EINVAL;
-		memcpy(d->cpu[o] + off, fw->data + data, n);
-	}
-	return 0;
-}
-
-static int agx_dispatch_map(struct agx_device *adev, struct agx_dispatch *d)
-{
-	unsigned int i;
-	int ret;
-
-	for (i = 0; i < d->nr_binds; i++) {
-		const struct agx_dispatch_bind *b = &d->binds[i];
-		u32 o = le32_to_cpu(b->object), flags = le32_to_cpu(b->flags);
-		u64 off = le64_to_cpu(b->offset), range = le64_to_cpu(b->range);
-		u64 va = le64_to_cpu(b->va);
-
-		if (o >= d->nr_objects || flags & ~AGX_BIND_KNOWN || off + range > d->size[o] ||
-		    (off | range | va) % AGX_UAT_PAGE)
-			return -EINVAL;
-		ret = agx_space_map(&adev->ctx1_low, va, d->pa[o] + off, range,
-				    flags & AGX_BIND_WRITE ? AGX_PROT_GPU_SHARED_RW :
-							     AGX_PROT_GPU_SHARED_RO);
-		if (ret) {
-			dev_err(adev->dev, "cannot map %#llx+%#llx: %d\n", va, range, ret);
-			return ret;
-		}
-	}
-	return 0;
-}
-
-static int agx_dispatch_check(struct agx_device *adev, struct agx_dispatch *d, u32 seed)
+static int agx_dispatch_check(struct agx_device *adev, struct agx_payload *d, u32 seed)
 {
 	const struct agx_dispatch_head *h = d->head;
 	u32 words = le32_to_cpu(h->words), guard_words = le32_to_cpu(h->guard_words);
@@ -312,9 +180,9 @@ static int agx_dispatch_check(struct agx_device *adev, struct agx_dispatch *d, u
 	const __le32 *out, *lo, *hi;
 	unsigned int i, bad = 0, bad_guard = 0;
 
-	out = agx_dispatch_cpu(d, le64_to_cpu(h->out), words * sizeof(u32));
-	lo = agx_dispatch_cpu(d, le64_to_cpu(h->guard_lo), guard_words * sizeof(u32));
-	hi = agx_dispatch_cpu(d, le64_to_cpu(h->guard_hi), guard_words * sizeof(u32));
+	out = agx_payload_cpu(d, le64_to_cpu(h->out), words * sizeof(u32));
+	lo = agx_payload_cpu(d, le64_to_cpu(h->guard_lo), guard_words * sizeof(u32));
+	hi = agx_payload_cpu(d, le64_to_cpu(h->guard_hi), guard_words * sizeof(u32));
 	if (!out || !lo || !hi)
 		return -EINVAL;
 	for (i = 0; i < words; i++) {
@@ -335,15 +203,15 @@ static int agx_dispatch_check(struct agx_device *adev, struct agx_dispatch *d, u
 	return 0;
 }
 
-static int agx_dispatch_reset(struct agx_dispatch *d, u32 seed)
+static int agx_dispatch_reset(struct agx_payload *d, u32 seed)
 {
 	const struct agx_dispatch_head *h = d->head;
 	u32 words = le32_to_cpu(h->words);
 	__le32 *out, *s;
 	unsigned int i;
 
-	out = agx_dispatch_cpu(d, le64_to_cpu(h->out), words * sizeof(u32));
-	s = agx_dispatch_cpu(d, le64_to_cpu(h->seed_va), sizeof(u32));
+	out = agx_payload_cpu(d, le64_to_cpu(h->out), words * sizeof(u32));
+	s = agx_payload_cpu(d, le64_to_cpu(h->seed_va), sizeof(u32));
 	if (!out || !s)
 		return -EINVAL;
 	for (i = 0; i < words; i++)
@@ -352,7 +220,7 @@ static int agx_dispatch_reset(struct agx_dispatch *d, u32 seed)
 	return 0;
 }
 
-static int agx_dispatch_once(struct agx_device *adev, struct agx_dispatch *d, u32 seed)
+static int agx_dispatch_once(struct agx_device *adev, struct agx_payload *d, u32 seed)
 {
 	const struct agx_dispatch_head *h = d->head;
 	struct agx_cdm_stream stream = {
@@ -376,20 +244,23 @@ static int agx_dispatch_once(struct agx_device *adev, struct agx_dispatch *d, u3
 
 int agx_dispatch(struct agx_device *adev)
 {
-	struct agx_dispatch d = {};
+	struct agx_payload d = {};
+	const struct agx_dispatch_head *h;
 	const struct firmware *fw;
 	int ret;
 
 	ret = request_firmware(&fw, AGX_DISPATCH_FW, adev->dev);
 	if (ret)
 		return ret;
-	ret = agx_dispatch_load(adev, fw, &d) ?:
-	      agx_dispatch_map(adev, &d);
+	ret = agx_payload_load(adev, fw, AGX_DISPATCH_MAGIC, sizeof(*h), &d) ?:
+	      agx_payload_map(adev, &d, AGX_CDM_CONTEXT);
 	if (!ret) {
-		agx_cdm_flush_tlb();
-		ret = agx_dispatch_once(adev, &d, le32_to_cpu(d.head->seed)) ?:
+		h = d.head;
+		ret = agx_dispatch_once(adev, &d, le32_to_cpu(h->seed)) ?:
 		      agx_dispatch_once(adev, &d, AGX_DISPATCH_SEED2);
 	}
+	if (!ret)
+		agx_payload_free(adev, &d, AGX_CDM_CONTEXT);
 	release_firmware(fw);
 	return ret;
 }
