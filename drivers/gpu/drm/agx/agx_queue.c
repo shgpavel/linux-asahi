@@ -53,11 +53,13 @@ static void agx_job_uncount(struct agx_job *job)
 
 static void agx_job_finish(struct agx_job *job, int error)
 {
+	struct dma_fence *done = job->done;
+
 	list_del_init(&job->flight);
-	if (error)
-		dma_fence_set_error(job->done, error);
-	dma_fence_signal(job->done);
 	agx_job_uncount(job);
+	if (error)
+		dma_fence_set_error(done, error);
+	dma_fence_signal(done);
 }
 
 static const char * const agx_rx_names[AGX_NR_RX] = {
@@ -161,9 +163,9 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 		}
 	}
 	if (error) {
+		agx_job_uncount(job);
 		dma_fence_set_error(job->done, error);
 		dma_fence_signal(job->done);
-		agx_job_uncount(job);
 		return dma_fence_get(job->done);
 	}
 	job->published = jiffies;
