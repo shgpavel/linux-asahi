@@ -39,10 +39,12 @@
 struct agx_uat_table {
 	u64 *cpu;
 	u64 pa;
+	bool borrowed;
 };
 
 struct agx_uat {
 	void *(*alloc)(void *ctx, u64 *pa);
+	void (*free)(void *ctx, void *cpu, u64 pa);
 	void *ctx;
 	struct agx_uat_table table[AGX_UAT_TABLES];
 	unsigned int nr_tables;
@@ -60,6 +62,8 @@ int agx_space_new(struct agx_uat *uat, struct agx_space *s, u64 base, unsigned i
 int agx_space_borrow(struct agx_uat *uat, struct agx_space *s, void *cpu, u64 pa, u64 base,
 		     unsigned int level);
 int agx_space_map(struct agx_space *s, u64 va, u64 pa, u64 size, u64 prot);
+int agx_space_unmap(struct agx_space *s, u64 va, u64 size);
+void agx_uat_destroy(struct agx_uat *uat);
 int agx_space_translate(struct agx_space *s, u64 va, u64 *pa);
 
 #endif

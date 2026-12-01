@@ -13,6 +13,7 @@
 #include "agx_device.h"
 #include "agx_fw.h"
 #include "agx_uat.h"
+#include "agx_uapi.h"
 
 #define AGX_SGX_BOOT_ENABLE0	0x1000104
 #define AGX_SGX_BOOT_ENABLE1	0x1000108
@@ -70,6 +71,10 @@ static void agx_rtkit_message(void *cookie, u8 ep, u64 msg)
 	struct agx_device *adev = cookie;
 
 	atomic_inc(&adev->messages);
+	if (ep == AGX_EP_FIRMWARE && READ_ONCE(adev->registered)) {
+		agx_uapi_kick(adev);
+		return;
+	}
 	dev_info_ratelimited(adev->dev, "endpoint %#x sent %#018llx\n", ep, msg);
 }
 
@@ -301,6 +306,11 @@ int agx_boot(struct agx_device *adev, enum agx_stop stop)
 		ret = agx_dispatch(adev);
 		if (ret)
 			return agx_wedge(adev, "dispatch", ret);
+	}
+	if (stop >= AGX_STOP_UAPI) {
+		ret = agx_uapi_register(adev);
+		if (ret)
+			return agx_wedge(adev, "uapi", ret);
 	}
 
 	msleep(AGX_SETTLE_MS);

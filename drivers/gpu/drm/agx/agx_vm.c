@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include <linux/bitops.h>
+#include <linux/dma-mapping.h>
+#include <linux/io.h>
+#include <linux/scatterlist.h>
+#include <linux/slab.h>
+#include <asm/tlbflush.h>
+#include <drm/drm_file.h>
+#include <drm/drm_gem.h>
+#include <drm/drm_gem_shmem_helper.h>
+#include <uapi/drm/asahi_drm.h>
+
+#include "agx_device.h"
+#include "agx_uapi.h"
+
+#define AGX_VM_START		0x4000ULL
+#define AGX_VM_END		0x3ffffff8000ULL
+
+struct agx_alloc {
+	struct list_head node;
+	void *cpu;
+	dma_addr_t dma;
+	size_t size;
+};
+
+struct agx_mapping {
+	struct list_head node;
+	struct drm_gem_object *obj;
+	u64 va;
+	u64 size;
+};
+
+static void *agx_vm_table_alloc(void *ctx, u64 *pa)
+{
+	struct agx_vm *vm = ctx;
+	dma_addr_t dma;
+	void *cpu;
+
+	cpu = dma_alloc_coherent(vm->adev->dev, AGX_UAT_PAGE, &dma, GFP_KERNEL);
+	*pa = dma;
+	return cpu;
+}
+
+static void agx_vm_table_free(void *ctx, void *cpu, u64 pa)
+{
+	struct agx_vm *vm = ctx;
+
+	dma_free_coherent(vm->adev->dev, AGX_UAT_PAGE, cpu, pa);
+}
+
+static void agx_vm_flush(struct agx_vm *vm)
+{
+	wmb();
+	dsb(sy);
+	__tlbi(aside1os, AGX_ASID(vm->slot));
+	dsb(sy);
+	isb();
+}
+
+static int agx_vm_alloc_one(struct agx_vm *vm, u64 va, size_t size, u64 prot, void **cpu)
+{
+	struct agx_alloc *a;
+	int ret;
+
+	a = kzalloc(sizeof(*a), GFP_KERNEL);
+	if (!a)
+		return -ENOMEM;
+	a->size = ALIGN(size, AGX_UAT_PAGE);
+	a->cpu = dma_alloc_coherent(vm->adev->dev, a->size, &a->dma, GFP_KERNEL);
+	if (!a->cpu) {
+		kfree(a);
+		return -ENOMEM;
+	}
+	ret = agx_space_map(&vm->low, va, a->dma, a->size, prot);
+	if (ret) {
+		dma_free_coherent(vm->adev->dev, a->size, a->cpu, a->dma);
+		kfree(a);
+		return ret;
+	}
+	list_add(&a->node, &vm->allocs);
+	if (cpu)
+		*cpu = a->cpu;
+	return 0;
+}
+
+int agx_vm_alloc(void *ctx, u64 va, size_t size, u64 prot, void **cpu)
+{
+	struct agx_vm *vm = ctx;
+	size_t off;
+	int ret;
+
+	if (cpu)
+		return agx_vm_alloc_one(vm, va, size, prot, cpu);
+	for (off = 0; off < size; off += AGX_UAT_PAGE) {
+		ret = agx_vm_alloc_one(vm, va + off, AGX_UAT_PAGE, prot, NULL);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+int agx_vm_client(struct agx_vm *vm, u64 *va)
+{
+	if (AGX_CLIENT_BASE + (u64)(vm->clients + 1) * AGX_CLIENT_STRIDE > AGX_POOL_END)
+		return -ENOSPC;
+	*va = AGX_CLIENT_BASE + (u64)vm->clients++ * AGX_CLIENT_STRIDE;
+	return 0;
+}
+
+static int agx_vm_ttb(struct agx_vm *vm, bool on)
+{
+	struct resource *r = &vm->adev->region[AGX_REGION_TTBS];
+	__le64 *ttbs;
+
+	ttbs = memremap(r->start, resource_size(r), MEMREMAP_WC);
+	if (!ttbs)
+		return -ENOMEM;
+	ttbs[2 * vm->slot] = cpu_to_le64(on ? vm->low.top_pa | AGX_ASID(vm->slot) | 1 : 0);
+	ttbs[2 * vm->slot + 1] = cpu_to_le64(on ? vm->high.top_pa | AGX_ASID(vm->slot) | 1 : 0);
+	memunmap(ttbs);
+	agx_vm_flush(vm);
+	return 0;
+}
+
+static void agx_vm_free(struct agx_vm *vm)
+{
+	struct agx_mapping *m, *mt;
+	struct agx_alloc *a, *at;
+
+	list_for_each_entry_safe(m, mt, &vm->maps, node) {
+		drm_gem_object_put(m->obj);
+		kfree(m);
+	}
+	list_for_each_entry_safe(a, at, &vm->allocs, node) {
+		dma_free_coherent(vm->adev->dev, a->size, a->cpu, a->dma);
+		kfree(a);
+	}
+	agx_uat_destroy(&vm->uat);
+	mutex_destroy(&vm->lock);
+	kfree(vm);
+}
+
+struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kernel_end)
+{
+	struct agx_vm *vm;
+	unsigned int slot;
+	int ret;
+
+	if ((kernel_start | kernel_end) & (AGX_UAT_PAGE - 1) || kernel_start < AGX_VM_START ||
+	    kernel_end > AGX_VM_END || kernel_end <= kernel_start ||
+	    kernel_end - kernel_start < AGX_VM_KERNEL_MIN ||
+	    (kernel_start < AGX_POOL_END && kernel_end > AGX_POOL_START))
+		return ERR_PTR(-EINVAL);
+
+	vm = kzalloc(sizeof(*vm), GFP_KERNEL);
+	if (!vm)
+		return ERR_PTR(-ENOMEM);
+	kref_init(&vm->ref);
+	mutex_init(&vm->lock);
+	INIT_LIST_HEAD(&vm->allocs);
+	INIT_LIST_HEAD(&vm->maps);
+	init_waitqueue_head(&vm->idle);
+	vm->adev = adev;
+	vm->kernel_start = kernel_start;
+	vm->kernel_end = kernel_end;
+	vm->uat.alloc = agx_vm_table_alloc;
+	vm->uat.free = agx_vm_table_free;
+	vm->uat.ctx = vm;
+
+	mutex_lock(&adev->arena_lock);
+	slot = find_next_zero_bit(&adev->vm_slots, AGX_VM_LAST_SLOT + 1, AGX_VM_FIRST_SLOT);
+	if (slot <= AGX_VM_LAST_SLOT)
+		set_bit(slot, &adev->vm_slots);
+	mutex_unlock(&adev->arena_lock);
+	if (slot > AGX_VM_LAST_SLOT) {
+		agx_vm_free(vm);
+		return ERR_PTR(-ENOSPC);
+	}
+	vm->slot = slot;
+
+	ret = agx_space_new(&vm->uat, &vm->low, 0, AGX_UAT_TOP_LEVEL) ?:
+	      agx_space_new(&vm->uat, &vm->high, 0, AGX_UAT_TOP_LEVEL) ?:
+	      agx_pool_init(adev, &vm->pool, agx_vm_alloc, vm, AGX_VM_POOL_ID(slot)) ?:
+	      agx_vm_ttb(vm, true);
+	if (ret) {
+		agx_vm_free(vm);
+		return ERR_PTR(ret);
+	}
+	return vm;
+}
+
+static void agx_vm_release(struct kref *ref)
+{
+	struct agx_vm *vm = container_of(ref, struct agx_vm, ref);
+
+	agx_vm_ttb(vm, false);
+	agx_vm_free(vm);
+}
+
+void agx_vm_put(struct agx_vm *vm)
+{
+	kref_put(&vm->ref, agx_vm_release);
+}
+
+static bool agx_vm_reserved(struct agx_vm *vm, u64 addr, u64 end)
+{
+	return addr < AGX_VM_START || end > AGX_VM_END ||
+	       (addr < vm->kernel_end && end > vm->kernel_start) ||
+	       (addr < AGX_POOL_END && end > AGX_POOL_START);
+}
+
+static int agx_vm_unbind(struct agx_vm *vm, u64 addr, u64 end)
+{
+	struct agx_mapping *m, *mt;
+	int ret;
+
+	wait_event(vm->idle, !atomic_read(&vm->busy));
+	list_for_each_entry_safe(m, mt, &vm->maps, node) {
+		if (m->va + m->size <= addr || m->va >= end)
+			continue;
+		if (m->va < addr || m->va + m->size > end)
+			return -EINVAL;
+		ret = agx_space_unmap(&vm->low, m->va, m->size);
+		if (ret)
+			return ret;
+		list_del(&m->node);
+		drm_gem_object_put(m->obj);
+		kfree(m);
+	}
+	agx_vm_flush(vm);
+	return 0;
+}
+
+static int agx_vm_map(struct agx_vm *vm, struct drm_gem_object *obj, u64 offset, u64 range,
+		      u64 addr, u64 prot)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	struct sg_dma_page_iter it;
+	struct agx_mapping *m;
+	struct sg_table *sgt;
+	u64 first = offset / AGX_UAT_PAGE, last = (offset + range) / AGX_UAT_PAGE;
+	u64 mapped = 0;
+	int ret = 0;
+
+	sgt = drm_gem_shmem_get_pages_sgt(shmem);
+	if (IS_ERR(sgt))
+		return PTR_ERR(sgt);
+	m = kzalloc(sizeof(*m), GFP_KERNEL);
+	if (!m)
+		return -ENOMEM;
+
+	for_each_sgtable_dma_page(sgt, &it, first) {
+		if (first + mapped >= last)
+			break;
+		ret = agx_space_map(&vm->low, addr + mapped * AGX_UAT_PAGE,
+				    sg_page_iter_dma_address(&it), AGX_UAT_PAGE, prot);
+		if (ret)
+			break;
+		mapped++;
+	}
+	if (!ret && first + mapped != last)
+		ret = -EINVAL;
+	if (ret) {
+		if (mapped)
+			agx_space_unmap(&vm->low, addr, mapped * AGX_UAT_PAGE);
+		kfree(m);
+		return ret;
+	}
+	drm_gem_object_get(obj);
+	m->obj = obj;
+	m->va = addr;
+	m->size = range;
+	list_add(&m->node, &vm->maps);
+	agx_vm_flush(vm);
+	return 0;
+}
+
+int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle, u64 offset,
+		u64 range, u64 addr)
+{
+	u32 known = DRM_ASAHI_BIND_UNBIND | DRM_ASAHI_BIND_READ | DRM_ASAHI_BIND_WRITE;
+	struct drm_gem_object *obj;
+	u64 end = addr + range;
+	u64 prot;
+	int ret;
+
+	if (flags & ~known)
+		return flags & DRM_ASAHI_BIND_SINGLE_PAGE ? -EOPNOTSUPP : -EINVAL;
+	if (!range || (addr | range | offset) & (AGX_UAT_PAGE - 1) || end < addr ||
+	    agx_vm_reserved(vm, addr, end))
+		return -EINVAL;
+
+	mutex_lock(&vm->lock);
+	if (flags & DRM_ASAHI_BIND_UNBIND) {
+		ret = handle || offset ? -EINVAL : agx_vm_unbind(vm, addr, end);
+		goto out;
+	}
+	if (!(flags & (DRM_ASAHI_BIND_READ | DRM_ASAHI_BIND_WRITE))) {
+		ret = -EINVAL;
+		goto out;
+	}
+	obj = drm_gem_object_lookup(file, handle);
+	if (!obj) {
+		ret = -ENOENT;
+		goto out;
+	}
+	if (offset + range > obj->size || offset + range < offset) {
+		drm_gem_object_put(obj);
+		ret = -EINVAL;
+		goto out;
+	}
+	prot = flags & DRM_ASAHI_BIND_WRITE ? AGX_PROT_GPU_SHARED_RW : AGX_PROT_GPU_SHARED_RO;
+	ret = agx_vm_map(vm, obj, offset, range, addr, prot);
+	drm_gem_object_put(obj);
+out:
+	mutex_unlock(&vm->lock);
+	return ret;
+}

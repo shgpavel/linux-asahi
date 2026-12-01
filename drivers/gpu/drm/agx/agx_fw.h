@@ -187,6 +187,10 @@ struct agx_fw_ops {
 	u32 (*flist_cursor)(const void *flist);
 	u32 (*queue_read)(const void *pointers);
 	u32 (*queue_done)(const void *pointers);
+	u32 (*rx_read)(const void *state);
+	u32 (*rx_write)(const void *state);
+	void (*rx_consume)(void *state, u32 read);
+	u32 (*event_kind)(const void *event);
 	u32 (*notifier_pending)(const void *notifier);
 	int (*graph)(const struct agx_board *board, const struct agx_graph_va *va,
 		     u32 entropy, const struct agx_graph_mem *mem);
@@ -210,6 +214,7 @@ struct agx_fw_ops {
 	void (*fragment_prelude)(void *out, const struct agx_render_hw *hw);
 	void (*channel_msg)(void *out, const struct agx_channel_kick *kick);
 	void (*notifier)(void *out, u64 threshold, u32 generation, u32 count, u32 context);
+	void (*notifier_rearm)(void *notifier, u64 threshold, u32 generation, u32 count, u32 context);
 
 	int (*render_check)(const struct agx_render *job, const struct agx_render_hw *hw);
 	void (*ta_work)(void *out, const struct agx_render *job, const struct agx_render_hw *hw);

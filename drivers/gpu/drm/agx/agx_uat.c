@@ -23,7 +23,7 @@ static u64 *agx_uat_cpu(struct agx_uat *uat, u64 pa)
 	return NULL;
 }
 
-static int agx_uat_add(struct agx_uat *uat, u64 *cpu, u64 pa)
+static int agx_uat_add(struct agx_uat *uat, u64 *cpu, u64 pa, bool borrowed)
 {
 	if (pa & ~AGX_PTE_ADDR)
 		return -EINVAL;
@@ -31,6 +31,7 @@ static int agx_uat_add(struct agx_uat *uat, u64 *cpu, u64 pa)
 		return -ENOSPC;
 	uat->table[uat->nr_tables].cpu = cpu;
 	uat->table[uat->nr_tables].pa = pa;
+	uat->table[uat->nr_tables].borrowed = borrowed;
 	uat->nr_tables++;
 	return 0;
 }
@@ -45,8 +46,11 @@ static u64 *agx_uat_new_table(struct agx_uat *uat, u64 *pa)
 	if (!cpu)
 		return NULL;
 	memset(cpu, 0, AGX_UAT_PAGE);
-	if (agx_uat_add(uat, cpu, *pa))
+	if (agx_uat_add(uat, cpu, *pa, false)) {
+		if (uat->free)
+			uat->free(uat->ctx, cpu, *pa);
 		return NULL;
+	}
 	return cpu;
 }
 
@@ -114,7 +118,7 @@ int agx_space_borrow(struct agx_uat *uat, struct agx_space *s, void *cpu, u64 pa
 
 	if (level >= AGX_UAT_LEAF)
 		return -EINVAL;
-	ret = agx_uat_add(uat, cpu, pa);
+	ret = agx_uat_add(uat, cpu, pa, true);
 	if (ret)
 		return ret;
 	s->uat = uat;
@@ -145,6 +149,37 @@ int agx_space_map(struct agx_space *s, u64 va, u64 pa, u64 size, u64 prot)
 		*pte = (pa + off) | prot | AGX_PTE_VALID;
 	}
 	return 0;
+}
+
+int agx_space_unmap(struct agx_space *s, u64 va, u64 size)
+{
+	u64 off;
+	int ret;
+
+	if (!size || (va | size) & (AGX_UAT_PAGE - 1) || va + size < va)
+		return -EINVAL;
+
+	for (off = 0; off < size; off += AGX_UAT_PAGE) {
+		u64 *pte;
+
+		ret = agx_uat_walk(s, va + off, false, &pte);
+		if (ret == -ENOENT)
+			continue;
+		if (ret)
+			return ret;
+		*pte = 0;
+	}
+	return 0;
+}
+
+void agx_uat_destroy(struct agx_uat *uat)
+{
+	unsigned int i;
+
+	for (i = 0; i < uat->nr_tables; i++)
+		if (!uat->table[i].borrowed && uat->free)
+			uat->free(uat->ctx, uat->table[i].cpu, uat->table[i].pa);
+	uat->nr_tables = 0;
 }
 
 int agx_space_translate(struct agx_space *s, u64 va, u64 *pa)

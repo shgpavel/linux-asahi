@@ -1,0 +1,100 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef __AGX_LANE_H__
+#define __AGX_LANE_H__
+
+#include <linux/types.h>
+
+#define AGX_LANE_PRIORITY	2
+#define AGX_LANE_RING_ENTRIES	0x500
+#define AGX_LANE_EVENT(index)	(32 + 3 * (index) + 2)
+#define AGX_CHANNEL_ENTRIES	256
+#define AGX_STAMP_STEP		0x100
+#define AGX_POOL_DIRECTORY	0x7002cc0000ULL
+#define AGX_POOL_DIRECTORY_SIZE	0x18000
+#define AGX_POOL_BUFFERS	0x7003108000ULL
+#define AGX_POOL_BUFFER_STRIDE	0x208000
+#define AGX_POOL_BUFFER_SIZE	0x200000
+#define AGX_POOL_NR_BUFFERS	16
+#define AGX_POOL_START		0x7000000000ULL
+#define AGX_POOL_END		0x7300000000ULL
+#define AGX_CDM_SCRATCH_SIZE	0x20000
+#define AGX_CDM_MARKER_SIZE	0x4000
+
+struct agx_device;
+struct agx_space;
+
+typedef int (*agx_client_alloc)(void *ctx, u64 va, size_t size, u64 prot, void **cpu);
+
+struct agx_lane {
+	void *queue;
+	void *pointers;
+	void *ring;
+	u64 queue_va;
+	u64 pointers_va;
+	u64 ring_va;
+	u64 stats_va;
+	u32 event;
+	u32 published;
+};
+
+struct agx_work {
+	void *work;
+	void *shared;
+	void *save;
+	u64 work_va;
+	u64 alias;
+	u64 save_va;
+	u64 scratch;
+	u64 marker;
+	bool used;
+};
+
+struct agx_pool {
+	void *support;
+	void *shared_state;
+	u64 support_va;
+	u64 shared_state_va;
+	u32 submitted;
+};
+
+struct agx_cdm_args {
+	struct agx_lane *lane;
+	struct agx_work *work;
+	struct agx_pool *pool;
+	u64 stream;
+	u64 stream_end;
+	u64 samplers;
+	u32 nr_samplers;
+	u64 times;
+	u32 context;
+};
+
+struct agx_cdm_ticket {
+	u32 stamp;
+	u32 head;
+	u32 epoch;
+};
+
+struct agx_cdm_state {
+	u32 fw_stamp;
+	u32 driver_stamp;
+	u32 pending;
+	u32 done;
+	u32 read;
+	u32 channel_read;
+	u32 channel_done;
+};
+
+int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event);
+int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc alloc, void *ctx,
+		  u64 client_va);
+int agx_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_alloc alloc,
+		  void *ctx, u32 id);
+int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
+		    struct agx_cdm_ticket *t);
+bool agx_cdm_released(struct agx_device *adev, const struct agx_cdm_args *a,
+		      const struct agx_cdm_ticket *t, struct agx_cdm_state *s);
+void agx_cdm_report(struct agx_device *adev, const struct agx_cdm_args *a,
+		    const struct agx_cdm_state *s, const char *what);
+
+#endif

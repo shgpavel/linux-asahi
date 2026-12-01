@@ -50,6 +50,7 @@ static inline struct fw27_le56 fw27_le56(u64 v)
 #define FW27_ITEM_WAIT		4
 #define FW27_ITEM_TA_PRELUDE	6
 
+#define FW27_RX_WRITE		0x20
 #define FW27_OP_WAIT_IDLE	0x01
 #define FW27_OP_TIMESTAMP	0x03
 #define FW27_OP_START_TA	0x05
@@ -1015,6 +1016,10 @@ void fw27_status_clear(void *status_a);
 u32 fw27_flist_cursor(const void *flist);
 u32 fw27_queue_read(const void *pointers);
 u32 fw27_queue_done(const void *pointers);
+u32 fw27_rx_read(const void *state);
+u32 fw27_rx_write(const void *state);
+void fw27_rx_consume(void *state, u32 read);
+u32 fw27_event_kind(const void *event);
 u32 fw27_notifier_pending(const void *notifier);
 int fw27_graph(const struct agx_board *board, const struct agx_graph_va *va, u32 entropy,
 	       const struct agx_graph_mem *mem);
@@ -1038,6 +1043,7 @@ void fw27_ta_prelude(void *out, const struct agx_render_hw *hw, u32 blocks);
 void fw27_fragment_prelude(void *out, const struct agx_render_hw *hw);
 void fw27_channel_msg(void *out, const struct agx_channel_kick *kick);
 void fw27_notifier(void *out, u64 threshold, u32 generation, u32 count, u32 context);
+void fw27_notifier_rearm(void *notifier, u64 threshold, u32 generation, u32 count, u32 context);
 
 int fw27_render_check(const struct agx_render *job, const struct agx_render_hw *hw);
 void fw27_ta_work(void *out, const struct agx_render *job, const struct agx_render_hw *hw);

@@ -1,0 +1,530 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include <linux/bitops.h>
+#include <linux/device.h>
+#include <linux/dma-fence.h>
+#include <linux/dma-fence-chain.h>
+#include <linux/jiffies.h>
+#include <linux/printk.h>
+#include <linux/sprintf.h>
+#include <linux/slab.h>
+#include <linux/workqueue.h>
+#include <drm/drm_file.h>
+#include <drm/drm_syncobj.h>
+#include <drm/gpu_scheduler.h>
+#include <uapi/drm/asahi_drm.h>
+
+#include "agx_device.h"
+#include "agx_fw.h"
+#include "agx_uapi.h"
+
+#define AGX_QUEUE_TIMEOUT_MS	10000
+#define AGX_POLL_MS		50
+#define AGX_MAX_COMMANDS	64
+#define AGX_EVENT_DONE		1
+#define AGX_EVENT_OPENING	13
+#define AGX_RX_DUMP		0x40
+
+static const char *agx_fence_driver(struct dma_fence *f)
+{
+	return "asahi";
+}
+
+static const char *agx_fence_timeline(struct dma_fence *f)
+{
+	return "compute";
+}
+
+static const struct dma_fence_ops agx_fence_ops = {
+	.get_driver_name = agx_fence_driver,
+	.get_timeline_name = agx_fence_timeline,
+};
+
+static void agx_job_uncount(struct agx_job *job)
+{
+	struct agx_vm *vm = job->q->vm;
+
+	if (!job->counted)
+		return;
+	job->counted = false;
+	if (atomic_dec_and_test(&vm->busy))
+		wake_up_all(&vm->idle);
+}
+
+static void agx_job_finish(struct agx_job *job, int error)
+{
+	list_del_init(&job->flight);
+	if (error)
+		dma_fence_set_error(job->done, error);
+	dma_fence_signal(job->done);
+	agx_job_uncount(job);
+}
+
+static const char * const agx_rx_names[AGX_NR_RX] = {
+	[AGX_RX_EVENT] = "event",
+	[AGX_RX_LOG] = "log",
+	[AGX_RX_TRACE] = "trace",
+	[AGX_RX_STATS] = "stats",
+};
+
+static void agx_rx_report(struct agx_device *adev)
+{
+	unsigned int i;
+
+	for (i = 0; i < AGX_NR_RX; i++) {
+		char prefix[32];
+
+		snprintf(prefix, sizeof(prefix), "agx %s state: ", agx_rx_names[i]);
+		print_hex_dump(KERN_INFO, prefix, DUMP_PREFIX_OFFSET, 16, 4, adev->rx_state[i],
+			       AGX_RX_DUMP, false);
+	}
+}
+
+static bool agx_drain_events(struct agx_device *adev)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	void *state = adev->rx_state[AGX_RX_EVENT];
+	u32 size = adev->fw->sizes->event_msg;
+	u32 read = ops->rx_read(state), write = ops->rx_write(state);
+	bool ok = true;
+
+	if (read >= AGX_EVENT_ENTRIES || write >= AGX_EVENT_ENTRIES) {
+		dev_err(adev->dev, "event ring cursors %u/%u out of range\n", read, write);
+		return false;
+	}
+	while (read != write) {
+		void *event = adev->event_ring + read * size;
+		u32 kind = ops->event_kind(event);
+
+		if (kind != AGX_EVENT_DONE && kind != AGX_EVENT_OPENING) {
+			dev_err(adev->dev, "firmware event %u at %u; the GPU stays down until reboot\n",
+				kind, read);
+			print_hex_dump(KERN_ERR, "agx event: ", DUMP_PREFIX_OFFSET, 16, 4, event, size,
+				       false);
+			ok = false;
+		}
+		read = (read + 1) % AGX_EVENT_ENTRIES;
+	}
+	ops->rx_consume(state, read);
+	return ok;
+}
+
+static void agx_done_work(struct work_struct *work)
+{
+	struct agx_device *adev = container_of(to_delayed_work(work), struct agx_device,
+					       done_work);
+	struct agx_job *job, *tmp;
+	struct agx_cdm_state s;
+	bool crashed;
+
+	spin_lock(&adev->flight_lock);
+	if (!agx_drain_events(adev))
+		WRITE_ONCE(adev->wedged, true);
+	crashed = READ_ONCE(adev->crashed) || READ_ONCE(adev->wedged);
+	list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
+		if (crashed)
+			agx_job_finish(job, -EIO);
+		else if (agx_cdm_released(adev, &job->args, &job->ticket, &s))
+			agx_job_finish(job, 0);
+	}
+	if (!list_empty(&adev->flight))
+		queue_delayed_work(adev->done_wq, &adev->done_work, msecs_to_jiffies(AGX_POLL_MS));
+	spin_unlock(&adev->flight_lock);
+}
+
+void agx_uapi_kick(struct agx_device *adev)
+{
+	if (adev->done_wq)
+		mod_delayed_work(adev->done_wq, &adev->done_work, 0);
+}
+
+static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
+{
+	struct agx_job *job = container_of(sj, struct agx_job, base);
+	struct agx_queue *q = job->q;
+	struct agx_device *adev = q->adev;
+	int error = sj->s_fence->finished.error;
+	int ret;
+
+	dma_fence_init(job->done, &agx_fence_ops, &q->fence_lock, q->fence_context, ++q->seqno);
+	job->done_init = true;
+	if (!error && (READ_ONCE(adev->wedged) || READ_ONCE(adev->crashed)))
+		error = -ENODEV;
+	if (!error) {
+		job->args.work = &q->work[q->next_work++ % AGX_QUEUE_WORKS];
+		ret = agx_cdm_publish(adev, &job->args, &job->ticket);
+		if (ret) {
+			dev_err(adev->dev, "cannot publish a compute job: %d; the GPU stays down\n",
+				ret);
+			WRITE_ONCE(adev->wedged, true);
+			error = ret;
+		}
+	}
+	if (error) {
+		dma_fence_set_error(job->done, error);
+		dma_fence_signal(job->done);
+		agx_job_uncount(job);
+		return dma_fence_get(job->done);
+	}
+	job->published = jiffies;
+	spin_lock(&adev->flight_lock);
+	list_add_tail(&job->flight, &adev->flight);
+	spin_unlock(&adev->flight_lock);
+	mod_delayed_work(adev->done_wq, &adev->done_work, msecs_to_jiffies(AGX_POLL_MS));
+	return dma_fence_get(job->done);
+}
+
+static enum drm_gpu_sched_stat agx_timedout_job(struct drm_sched_job *sj)
+{
+	struct agx_job *job = container_of(sj, struct agx_job, base);
+	struct agx_device *adev = job->q->adev;
+	struct agx_cdm_state s;
+
+	spin_lock(&adev->flight_lock);
+	if (!list_empty(&job->flight)) {
+		if (agx_cdm_released(adev, &job->args, &job->ticket, &s)) {
+			agx_job_finish(job, 0);
+		} else {
+			agx_cdm_report(adev, &job->args, &s, "timed out");
+			agx_rx_report(adev);
+			dev_err(adev->dev, "compute job timed out; the GPU stays down until reboot\n");
+			WRITE_ONCE(adev->wedged, true);
+			agx_job_finish(job, -ETIMEDOUT);
+		}
+	}
+	spin_unlock(&adev->flight_lock);
+	return DRM_GPU_SCHED_STAT_NO_HANG;
+}
+
+static void agx_free_job(struct drm_sched_job *sj)
+{
+	struct agx_job *job = container_of(sj, struct agx_job, base);
+
+	drm_sched_job_cleanup(sj);
+	agx_job_uncount(job);
+	if (job->done_init)
+		dma_fence_put(job->done);
+	else
+		kfree(job->done);
+	kfree(job);
+}
+
+static const struct drm_sched_backend_ops agx_sched_ops = {
+	.run_job = agx_run_job,
+	.timedout_job = agx_timedout_job,
+	.free_job = agx_free_job,
+};
+
+struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
+{
+	struct drm_sched_init_args args = {
+		.ops = &agx_sched_ops,
+		.submit_wq = adev->submit_wq,
+		.num_rqs = DRM_SCHED_PRIORITY_COUNT,
+		.credit_limit = 1,
+		.timeout = msecs_to_jiffies(AGX_QUEUE_TIMEOUT_MS),
+		.name = "agx-compute",
+		.dev = adev->dev,
+	};
+	struct drm_gpu_scheduler *sched;
+	struct agx_queue *q;
+	unsigned int i, event;
+	u32 uuid;
+	int ret;
+
+	q = kzalloc(sizeof(*q), GFP_KERNEL);
+	if (!q)
+		return ERR_PTR(-ENOMEM);
+	q->adev = adev;
+	kref_init(&q->ref);
+	mutex_init(&q->submit_lock);
+	spin_lock_init(&q->fence_lock);
+
+	mutex_lock(&adev->arena_lock);
+	event = find_next_zero_bit(&adev->queue_events, AGX_QUEUE_EVENTS, 1);
+	if (event < AGX_QUEUE_EVENTS)
+		set_bit(event, &adev->queue_events);
+	uuid = adev->next_uuid++;
+	mutex_unlock(&adev->arena_lock);
+	if (event >= AGX_QUEUE_EVENTS) {
+		kfree(q);
+		return ERR_PTR(-ENOSPC);
+	}
+	q->event = event;
+
+	ret = agx_lane_init(adev, &q->lane, uuid, AGX_LANE_EVENT(event));
+	for (i = 0; !ret && i < AGX_QUEUE_WORKS; i++) {
+		u64 va;
+
+		mutex_lock(&vm->lock);
+		ret = agx_vm_client(vm, &va) ?:
+		      agx_work_init(adev, &q->work[i], agx_vm_alloc, vm, va);
+		mutex_unlock(&vm->lock);
+	}
+	if (!ret)
+		ret = drm_sched_init(&q->sched, &args);
+	if (ret)
+		goto err;
+	sched = &q->sched;
+	ret = drm_sched_entity_init(&q->entity, DRM_SCHED_PRIORITY_NORMAL, &sched, 1, NULL);
+	if (ret) {
+		drm_sched_fini(&q->sched);
+		goto err;
+	}
+	q->fence_context = dma_fence_context_alloc(1);
+	kref_get(&vm->ref);
+	q->vm = vm;
+	return q;
+
+err:
+	mutex_lock(&adev->arena_lock);
+	clear_bit(event, &adev->queue_events);
+	mutex_unlock(&adev->arena_lock);
+	kfree(q);
+	return ERR_PTR(ret);
+}
+
+static void agx_queue_release(struct kref *ref)
+{
+	struct agx_queue *q = container_of(ref, struct agx_queue, ref);
+	struct agx_device *adev = q->adev;
+
+	drm_sched_entity_destroy(&q->entity);
+	if (q->last) {
+		dma_fence_wait(q->last, false);
+		dma_fence_put(q->last);
+	}
+	drm_sched_fini(&q->sched);
+	mutex_lock(&adev->arena_lock);
+	clear_bit(q->event, &adev->queue_events);
+	mutex_unlock(&adev->arena_lock);
+	agx_vm_put(q->vm);
+	mutex_destroy(&q->submit_lock);
+	kfree(q);
+}
+
+void agx_queue_put(struct agx_queue *q)
+{
+	kref_put(&q->ref, agx_queue_release);
+}
+
+static int agx_parse_compute(struct agx_queue *q, const void *payload, u32 size,
+			     struct agx_cdm_args *a)
+{
+	struct drm_asahi_cmd_compute c = {};
+	const u8 *tail = payload;
+	u32 i;
+
+	for (i = sizeof(c); i < size; i++)
+		if (tail[i])
+			return -EINVAL;
+	memcpy(&c, payload, min_t(u32, size, sizeof(c)));
+	if (c.flags)
+		return -EINVAL;
+	if (c.helper.binary || c.helper.cfg || c.ts.start.handle || c.ts.end.handle)
+		return -EOPNOTSUPP;
+	if (!c.cdm_ctrl_stream_base || c.cdm_ctrl_stream_base & 3 ||
+	    c.cdm_ctrl_stream_end <= c.cdm_ctrl_stream_base || c.cdm_ctrl_stream_end & 3 ||
+	    !c.sampler_heap != !c.sampler_count || c.sampler_heap & 7 ||
+	    c.sampler_count == U32_MAX)
+		return -EINVAL;
+
+	memset(a, 0, sizeof(*a));
+	a->lane = &q->lane;
+	a->pool = &q->vm->pool;
+	a->context = q->vm->slot;
+	a->stream = c.cdm_ctrl_stream_base;
+	a->stream_end = c.cdm_ctrl_stream_end;
+	a->samplers = c.sampler_heap;
+	a->nr_samplers = c.sampler_count;
+	return 0;
+}
+
+static int agx_parse(struct agx_queue *q, const void *cmds, u32 size, struct agx_cdm_args *out,
+		     unsigned int *n)
+{
+	u32 off = 0;
+	int ret;
+
+	*n = 0;
+	while (off < size) {
+		const struct drm_asahi_cmd_header *h = cmds + off;
+		u32 payload;
+
+		if (size - off < sizeof(*h))
+			return -EINVAL;
+		payload = h->size;
+		if (payload > size - off - sizeof(*h))
+			return -EINVAL;
+		switch (h->cmd_type) {
+		case DRM_ASAHI_CMD_COMPUTE:
+			if (*n == AGX_MAX_COMMANDS)
+				return -EINVAL;
+			ret = agx_parse_compute(q, h + 1, payload, &out[*n]);
+			if (ret)
+				return ret;
+			(*n)++;
+			break;
+		case DRM_ASAHI_SET_VERTEX_ATTACHMENTS:
+		case DRM_ASAHI_SET_FRAGMENT_ATTACHMENTS:
+		case DRM_ASAHI_SET_COMPUTE_ATTACHMENTS:
+			if (payload % sizeof(struct drm_asahi_attachment))
+				return -EINVAL;
+			break;
+		case DRM_ASAHI_CMD_RENDER:
+			return -EOPNOTSUPP;
+		default:
+			return -EINVAL;
+		}
+		off += sizeof(*h) + payload;
+	}
+	return *n ? 0 : -EINVAL;
+}
+
+struct agx_out_sync {
+	struct drm_syncobj *syncobj;
+	struct dma_fence_chain *chain;
+	u64 point;
+};
+
+static void agx_out_syncs_put(struct agx_out_sync *o, u32 n)
+{
+	u32 i;
+
+	for (i = 0; i < n; i++) {
+		if (o[i].syncobj)
+			drm_syncobj_put(o[i].syncobj);
+		dma_fence_chain_free(o[i].chain);
+	}
+	kfree(o);
+}
+
+int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
+		     const void *syncs, u32 in, u32 out)
+{
+	const struct drm_asahi_sync *s = syncs;
+	struct agx_job *jobs[AGX_MAX_COMMANDS] = {};
+	struct agx_cdm_args *args;
+	struct agx_out_sync *o;
+	struct dma_fence *last = NULL;
+	unsigned int n, i;
+	int ret;
+
+	args = kcalloc(AGX_MAX_COMMANDS, sizeof(*args), GFP_KERNEL);
+	o = kcalloc(out ?: 1, sizeof(*o), GFP_KERNEL);
+	if (!args || !o) {
+		kfree(args);
+		kfree(o);
+		return -ENOMEM;
+	}
+	ret = agx_parse(q, cmds, size, args, &n);
+	if (ret)
+		goto out_args;
+
+	for (i = 0; i < in + out; i++) {
+		if (s[i].sync_type > DRM_ASAHI_SYNC_TIMELINE_SYNCOBJ ||
+		    (s[i].sync_type == DRM_ASAHI_SYNC_SYNCOBJ && s[i].timeline_value)) {
+			ret = -EINVAL;
+			goto out_args;
+		}
+	}
+	for (i = 0; i < out; i++) {
+		const struct drm_asahi_sync *x = &s[in + i];
+
+		o[i].syncobj = drm_syncobj_find(file, x->handle);
+		if (!o[i].syncobj) {
+			ret = -ENOENT;
+			goto out_syncs;
+		}
+		o[i].point = x->timeline_value;
+		if (x->sync_type == DRM_ASAHI_SYNC_TIMELINE_SYNCOBJ) {
+			o[i].chain = dma_fence_chain_alloc();
+			if (!o[i].chain) {
+				ret = -ENOMEM;
+				goto out_syncs;
+			}
+		}
+	}
+
+	for (i = 0; i < n; i++) {
+		jobs[i] = kzalloc(sizeof(*jobs[i]), GFP_KERNEL);
+		if (jobs[i])
+			jobs[i]->done = kzalloc(sizeof(*jobs[i]->done), GFP_KERNEL);
+		if (!jobs[i] || !jobs[i]->done) {
+			ret = -ENOMEM;
+			goto out_jobs;
+		}
+		ret = drm_sched_job_init(&jobs[i]->base, &q->entity, 1, q, file->client_id);
+		if (ret) {
+			kfree(jobs[i]->done);
+			kfree(jobs[i]);
+			jobs[i] = NULL;
+			goto out_jobs;
+		}
+		INIT_LIST_HEAD(&jobs[i]->flight);
+		jobs[i]->q = q;
+		jobs[i]->args = args[i];
+	}
+	for (i = 0; i < in; i++) {
+		ret = drm_sched_job_add_syncobj_dependency(&jobs[0]->base, file, s[i].handle,
+							   s[i].timeline_value);
+		if (ret)
+			goto out_jobs;
+	}
+
+	mutex_lock(&q->submit_lock);
+	for (i = 0; i < n; i++) {
+		atomic_inc(&q->vm->busy);
+		jobs[i]->counted = true;
+		drm_sched_job_arm(&jobs[i]->base);
+		if (i == n - 1)
+			last = dma_fence_get(&jobs[i]->base.s_fence->finished);
+		drm_sched_entity_push_job(&jobs[i]->base);
+	}
+	if (q->last)
+		dma_fence_put(q->last);
+	q->last = dma_fence_get(last);
+	mutex_unlock(&q->submit_lock);
+
+	for (i = 0; i < out; i++) {
+		if (o[i].chain) {
+			drm_syncobj_add_point(o[i].syncobj, o[i].chain, last, o[i].point);
+			o[i].chain = NULL;
+		} else {
+			drm_syncobj_replace_fence(o[i].syncobj, last);
+		}
+	}
+	dma_fence_put(last);
+	agx_out_syncs_put(o, out);
+	kfree(args);
+	return 0;
+
+out_jobs:
+	for (i = 0; i < n; i++) {
+		if (!jobs[i])
+			continue;
+		drm_sched_job_cleanup(&jobs[i]->base);
+		kfree(jobs[i]->done);
+		kfree(jobs[i]);
+	}
+out_syncs:
+	agx_out_syncs_put(o, out);
+	o = NULL;
+out_args:
+	kfree(o);
+	kfree(args);
+	return ret;
+}
+
+int agx_uapi_queues_init(struct agx_device *adev)
+{
+	spin_lock_init(&adev->flight_lock);
+	INIT_LIST_HEAD(&adev->flight);
+	INIT_DELAYED_WORK(&adev->done_work, agx_done_work);
+	adev->submit_wq = alloc_ordered_workqueue("agx-submit", 0);
+	adev->done_wq = alloc_ordered_workqueue("agx-done", WQ_HIGHPRI);
+	if (!adev->submit_wq || !adev->done_wq)
+		return -ENOMEM;
+	adev->next_uuid = 3;
+	return 0;
+}

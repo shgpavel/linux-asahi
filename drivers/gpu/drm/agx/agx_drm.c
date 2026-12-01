@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include <linux/capability.h>
+#include <linux/math64.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <asm/arch_timer.h>
+#include <drm/drm_drv.h>
+#include <drm/drm_file.h>
+#include <drm/drm_gem.h>
+#include <drm/drm_gem_shmem_helper.h>
+#include <drm/drm_ioctl.h>
+#include <uapi/drm/asahi_drm.h>
+
+#include "agx_device.h"
+#include "agx_uapi.h"
+
+#define AGX_DRM_VM_START	0x4000ULL
+#define AGX_DRM_VM_END		0x3ffffff8000ULL
+#define AGX_DRM_USC_BASE	(1ULL << 40)
+#define AGX_DRM_GEM_MAX		SZ_4G
+#define AGX_DRM_CMDBUF_MAX	SZ_1M
+#define AGX_DRM_SYNCS_MAX	4096
+#define AGX_DRM_BINDS_MAX	4096
+#define AGX_DRM_COMMANDS	64
+#define AGX_DRM_ATTACHMENTS	16
+#define AGX_SGX_ID		0xd04000
+
+static struct agx_device *to_agx(struct drm_device *drm)
+{
+	return container_of(drm, struct agx_device, drm);
+}
+
+static int agx_ioctl_get_params(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct agx_device *adev = to_agx(drm);
+	struct drm_asahi_get_params *a = data;
+	struct drm_asahi_params_global p = {
+		.gpu_generation = 16,
+		.gpu_variant = 'G',
+		.gpu_revision = (readl(adev->sgx + AGX_SGX_ID) >> 8) & 0xff,
+		.chip_id = 0x8132,
+		.num_dies = 1,
+		.num_clusters_total = 1,
+		.num_cores_per_cluster = 10,
+		.max_frequency_khz = adev->board.freq_high[agx_board_top_state(&adev->board)] * 1000,
+		.core_masks = { 0x3ff },
+		.vm_start = AGX_DRM_VM_START,
+		.vm_end = AGX_DRM_VM_END,
+		.vm_kernel_min_size = AGX_VM_KERNEL_MIN,
+		.max_commands_per_submission = AGX_DRM_COMMANDS,
+		.max_attachments = AGX_DRM_ATTACHMENTS,
+		.command_timestamp_frequency_hz = NSEC_PER_SEC,
+	};
+
+	if (a->param_group || a->pad || !a->size)
+		return -EINVAL;
+	if (copy_to_user(u64_to_user_ptr(a->pointer), &p, min_t(u64, a->size, sizeof(p))))
+		return -EFAULT;
+	return 0;
+}
+
+static int agx_ioctl_get_time(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct drm_asahi_get_time *a = data;
+
+	if (a->flags)
+		return -EINVAL;
+	a->gpu_timestamp = mul_u64_u32_div(arch_timer_read_counter(), NSEC_PER_SEC,
+					   arch_timer_get_cntfrq());
+	return 0;
+}
+
+static int agx_ioctl_vm_create(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct agx_file *f = file->driver_priv;
+	struct drm_asahi_vm_create *a = data;
+	struct agx_vm *vm;
+	u32 id;
+	int ret;
+
+	vm = agx_vm_create(to_agx(drm), a->kernel_start, a->kernel_end);
+	if (IS_ERR(vm))
+		return PTR_ERR(vm);
+	ret = xa_alloc(&f->vms, &id, vm, xa_limit_32b, GFP_KERNEL);
+	if (ret) {
+		agx_vm_put(vm);
+		return ret;
+	}
+	a->vm_id = id;
+	return 0;
+}
+
+static int agx_ioctl_vm_destroy(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct agx_file *f = file->driver_priv;
+	struct drm_asahi_vm_destroy *a = data;
+	struct agx_vm *vm;
+
+	if (a->pad)
+		return -EINVAL;
+	vm = xa_erase(&f->vms, a->vm_id);
+	if (!vm)
+		return -ENOENT;
+	agx_vm_put(vm);
+	return 0;
+}
+
+static struct agx_vm *agx_vm_get(struct agx_file *f, u32 id)
+{
+	struct agx_vm *vm;
+
+	xa_lock(&f->vms);
+	vm = xa_load(&f->vms, id);
+	if (vm)
+		kref_get(&vm->ref);
+	xa_unlock(&f->vms);
+	return vm;
+}
+
+static int agx_ioctl_vm_bind(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct agx_file *f = file->driver_priv;
+	struct drm_asahi_vm_bind *a = data;
+	struct drm_asahi_gem_bind_op op;
+	struct agx_vm *vm;
+	u32 i;
+	int ret = 0;
+
+	if (a->pad || !a->num_binds || a->num_binds > AGX_DRM_BINDS_MAX ||
+	    a->stride < offsetofend(struct drm_asahi_gem_bind_op, addr))
+		return -EINVAL;
+	vm = agx_vm_get(f, a->vm_id);
+	if (!vm)
+		return -ENOENT;
+	for (i = 0; i < a->num_binds && !ret; i++) {
+		ret = copy_struct_from_user(&op, sizeof(op),
+					    u64_to_user_ptr(a->userptr + (u64)i * a->stride),
+					    a->stride);
+		if (!ret)
+			ret = agx_vm_bind(vm, file, op.flags, op.handle, op.offset, op.range,
+					  op.addr);
+	}
+	agx_vm_put(vm);
+	return ret;
+}
+
+static int agx_ioctl_gem_create(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	u32 known = DRM_ASAHI_GEM_WRITEBACK | DRM_ASAHI_GEM_VM_PRIVATE;
+	struct drm_asahi_gem_create *a = data;
+	struct drm_gem_shmem_object *shmem;
+	int ret;
+
+	if (a->flags & ~known || a->pad || !a->size || a->size > AGX_DRM_GEM_MAX ||
+	    (!(a->flags & DRM_ASAHI_GEM_VM_PRIVATE) && a->vm_id))
+		return -EINVAL;
+	shmem = drm_gem_shmem_create(drm, ALIGN(a->size, PAGE_SIZE));
+	if (IS_ERR(shmem))
+		return PTR_ERR(shmem);
+	shmem->map_wc = !(a->flags & DRM_ASAHI_GEM_WRITEBACK);
+	ret = drm_gem_handle_create(file, &shmem->base, &a->handle);
+	drm_gem_object_put(&shmem->base);
+	return ret;
+}
+
+static int agx_ioctl_gem_mmap_offset(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct drm_asahi_gem_mmap_offset *a = data;
+	struct drm_gem_object *obj;
+	int ret;
+
+	if (a->flags)
+		return -EINVAL;
+	obj = drm_gem_object_lookup(file, a->handle);
+	if (!obj)
+		return -ENOENT;
+	ret = drm_gem_create_mmap_offset(obj);
+	if (!ret)
+		a->offset = drm_vma_node_offset_addr(&obj->vma_node);
+	drm_gem_object_put(obj);
+	return ret;
+}
+
+static int agx_ioctl_unsupported(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	return -EOPNOTSUPP;
+}
+
+static int agx_ioctl_queue_create(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct agx_file *f = file->driver_priv;
+	struct drm_asahi_queue_create *a = data;
+	struct agx_queue *q;
+	struct agx_vm *vm;
+	u32 id;
+	int ret;
+
+	if (a->flags || a->priority > DRM_ASAHI_PRIORITY_MEDIUM ||
+	    a->usc_exec_base != AGX_DRM_USC_BASE)
+		return -EINVAL;
+	if (READ_ONCE(to_agx(drm)->wedged))
+		return -ENODEV;
+	vm = agx_vm_get(f, a->vm_id);
+	if (!vm)
+		return -ENOENT;
+	q = agx_queue_create(to_agx(drm), vm);
+	agx_vm_put(vm);
+	if (IS_ERR(q))
+		return PTR_ERR(q);
+	ret = xa_alloc(&f->queues, &id, q, xa_limit_32b, GFP_KERNEL);
+	if (ret) {
+		agx_queue_put(q);
+		return ret;
+	}
+	a->queue_id = id;
+	return 0;
+}
+
+static int agx_ioctl_queue_destroy(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct agx_file *f = file->driver_priv;
+	struct drm_asahi_queue_destroy *a = data;
+	struct agx_queue *q;
+
+	if (a->pad)
+		return -EINVAL;
+	q = xa_erase(&f->queues, a->queue_id);
+	if (!q)
+		return -ENOENT;
+	agx_queue_put(q);
+	return 0;
+}
+
+static int agx_ioctl_submit(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct agx_file *f = file->driver_priv;
+	struct drm_asahi_submit *a = data;
+	void *cmds = NULL, *syncs = NULL;
+	u32 nsyncs = a->in_sync_count + a->out_sync_count;
+	struct agx_queue *q;
+	int ret;
+
+	if (a->flags || a->pad || !a->cmdbuf_size || a->cmdbuf_size > AGX_DRM_CMDBUF_MAX ||
+	    a->in_sync_count > AGX_DRM_SYNCS_MAX || a->out_sync_count > AGX_DRM_SYNCS_MAX)
+		return -EINVAL;
+	if (READ_ONCE(to_agx(drm)->wedged))
+		return -ENODEV;
+
+	cmds = memdup_user(u64_to_user_ptr(a->cmdbuf), a->cmdbuf_size);
+	if (IS_ERR(cmds))
+		return PTR_ERR(cmds);
+	if (nsyncs) {
+		syncs = memdup_array_user(u64_to_user_ptr(a->syncs), nsyncs,
+					  sizeof(struct drm_asahi_sync));
+		if (IS_ERR(syncs)) {
+			kfree(cmds);
+			return PTR_ERR(syncs);
+		}
+	}
+
+	xa_lock(&f->queues);
+	q = xa_load(&f->queues, a->queue_id);
+	if (q)
+		kref_get(&q->ref);
+	xa_unlock(&f->queues);
+	ret = q ? agx_queue_submit(q, file, cmds, a->cmdbuf_size, syncs, a->in_sync_count,
+				   a->out_sync_count) : -ENOENT;
+	if (q)
+		agx_queue_put(q);
+	kfree(syncs);
+	kfree(cmds);
+	return ret;
+}
+
+static const struct drm_ioctl_desc agx_ioctls[] = {
+	DRM_IOCTL_DEF_DRV(ASAHI_GET_PARAMS, agx_ioctl_get_params, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(ASAHI_GET_TIME, agx_ioctl_get_time, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(ASAHI_VM_CREATE, agx_ioctl_vm_create, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(ASAHI_VM_DESTROY, agx_ioctl_vm_destroy, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(ASAHI_VM_BIND, agx_ioctl_vm_bind, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(ASAHI_GEM_CREATE, agx_ioctl_gem_create, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(ASAHI_GEM_MMAP_OFFSET, agx_ioctl_gem_mmap_offset, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(ASAHI_GEM_BIND_OBJECT, agx_ioctl_unsupported, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(ASAHI_QUEUE_CREATE, agx_ioctl_queue_create, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(ASAHI_QUEUE_DESTROY, agx_ioctl_queue_destroy, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(ASAHI_SUBMIT, agx_ioctl_submit, DRM_RENDER_ALLOW),
+};
+
+static int agx_drm_open(struct drm_device *drm, struct drm_file *file)
+{
+	struct agx_file *f;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EACCES;
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f)
+		return -ENOMEM;
+	f->adev = to_agx(drm);
+	xa_init_flags(&f->vms, XA_FLAGS_ALLOC1);
+	xa_init_flags(&f->queues, XA_FLAGS_ALLOC1);
+	file->driver_priv = f;
+	return 0;
+}
+
+static void agx_drm_postclose(struct drm_device *drm, struct drm_file *file)
+{
+	struct agx_file *f = file->driver_priv;
+	struct agx_queue *q;
+	struct agx_vm *vm;
+	unsigned long id;
+
+	xa_for_each(&f->queues, id, q)
+		agx_queue_put(q);
+	xa_destroy(&f->queues);
+	xa_for_each(&f->vms, id, vm)
+		agx_vm_put(vm);
+	xa_destroy(&f->vms);
+	kfree(f);
+}
+
+DEFINE_DRM_GEM_FOPS(agx_fops);
+
+const struct drm_driver agx_drm_driver = {
+	.driver_features = DRIVER_RENDER | DRIVER_GEM | DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
+	.open = agx_drm_open,
+	.postclose = agx_drm_postclose,
+	.ioctls = agx_ioctls,
+	.num_ioctls = ARRAY_SIZE(agx_ioctls),
+	.fops = &agx_fops,
+	DRM_GEM_SHMEM_DRIVER_OPS,
+	.name = "asahi",
+	.desc = "Apple AGX (T8132)",
+	.major = 0,
+	.minor = 0,
+};
+
+int agx_uapi_register(struct agx_device *adev)
+{
+	int ret;
+
+	ret = agx_uapi_queues_init(adev);
+	if (ret)
+		return ret;
+	ret = drm_dev_register(&adev->drm, 0);
+	if (ret)
+		return ret;
+	adev->registered = true;
+	dev_info(adev->dev, "render node registered, root only\n");
+	return 0;
+}

@@ -7,6 +7,7 @@
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/string.h>
+#include <drm/drm_drv.h>
 
 #include "agx_board.h"
 #include "agx_device.h"
@@ -19,7 +20,7 @@
 
 static char *stop_at = "probe";
 module_param(stop_at, charp, 0444);
-MODULE_PARM_DESC(stop_at, "probe: identify the GPU only; transport: start the firmware and stop after RTKit; init: also send the init graph; control: also the opening controls; flist, barrier: the first registration and barrier");
+MODULE_PARM_DESC(stop_at, "probe: identify the GPU only; transport: start the firmware and stop after RTKit; init: also send the init graph; control: also the opening controls; flist, barrier: the first registration and barrier; compute, dispatch: kernel-built compute jobs; uapi: also register the render node");
 
 static unsigned int boot_delay_ms;
 module_param(boot_delay_ms, uint, 0444);
@@ -41,6 +42,7 @@ const char * const agx_stop_names[AGX_NR_STOPS] = {
 	[AGX_STOP_BARRIER] = "barrier",
 	[AGX_STOP_COMPUTE] = "compute",
 	[AGX_STOP_DISPATCH] = "dispatch",
+	[AGX_STOP_UAPI] = "uapi",
 };
 
 const char * const agx_region_names[AGX_NR_REGIONS] = {
@@ -92,10 +94,13 @@ static int agx_probe(struct platform_device *pdev)
 	int stop;
 	int ret;
 
-	adev = devm_kzalloc(dev, sizeof(*adev), GFP_KERNEL);
-	if (!adev)
-		return -ENOMEM;
+	adev = devm_drm_dev_alloc(dev, &agx_drm_driver, struct agx_device, drm);
+	if (IS_ERR(adev))
+		return PTR_ERR(adev);
 	adev->dev = dev;
+	ret = devm_mutex_init(dev, &adev->arena_lock) ?: devm_mutex_init(dev, &adev->cdm_lock);
+	if (ret)
+		return ret;
 	platform_set_drvdata(pdev, adev);
 
 	asc = platform_get_resource_byname(pdev, IORESOURCE_MEM, "asc");

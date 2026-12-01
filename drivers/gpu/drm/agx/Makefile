@@ -5,6 +5,10 @@ agx-y := \
 	agx_boot.o \
 	agx_init.o \
 	agx_compute.o \
+	agx_lane.o \
+	agx_drm.o \
+	agx_vm.o \
+	agx_queue.o \
 	agx_uat.o \
 	agx_board.o \
 	fw/desc_27_0_1.o \
