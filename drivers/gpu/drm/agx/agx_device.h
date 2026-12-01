@@ -148,6 +148,8 @@ int agx_barrier(struct agx_device *adev);
 int agx_compute(struct agx_device *adev);
 int agx_dispatch(struct agx_device *adev);
 int agx_render(struct agx_device *adev);
+int agx_fw_translate(struct agx_device *adev, u64 va, u64 *pa);
+u64 agx_fw_text(struct agx_device *adev);
 extern const struct drm_driver agx_drm_driver;
 int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot,
 		 void **cpu, u64 *pa);

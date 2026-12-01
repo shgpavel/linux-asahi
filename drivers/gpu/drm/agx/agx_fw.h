@@ -183,6 +183,8 @@ struct agx_tvb_va {
 	u64 pages;
 	u64 pool_slots;
 	u32 slot;
+	u32 nr_blocks;
+	u32 extra_id;
 };
 
 struct agx_flist_va {
