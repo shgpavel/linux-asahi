@@ -210,26 +210,54 @@ static bool agx_vm_reserved(struct agx_vm *vm, u64 addr, u64 end)
 	       (addr < AGX_POOL_END && end > AGX_POOL_START);
 }
 
-static int agx_vm_unbind(struct agx_vm *vm, u64 addr, u64 end)
+static int agx_vm_clear(struct agx_vm *vm, u64 addr, u64 end)
 {
-	struct agx_mapping *m, *mt;
+	struct agx_mapping *m, *mt, *spare;
+	bool overlap = false;
 	int ret;
 
+	list_for_each_entry(m, &vm->maps, node)
+		overlap |= m->va < end && m->va + m->size > addr;
+	if (!overlap)
+		return 0;
+	spare = kzalloc(sizeof(*spare), GFP_KERNEL);
+	if (!spare)
+		return -ENOMEM;
 	wait_event(vm->idle, !atomic_read(&vm->busy));
+
 	list_for_each_entry_safe(m, mt, &vm->maps, node) {
-		if (m->va + m->size <= addr || m->va >= end)
+		u64 m_end = m->va + m->size;
+		u64 lo = max(m->va, addr), hi = min(m_end, end);
+
+		if (lo >= hi)
 			continue;
-		if (m->va < addr || m->va + m->size > end)
-			return -EINVAL;
-		ret = agx_space_unmap(&vm->low, m->va, m->size);
+		ret = agx_space_unmap(&vm->low, lo, hi - lo);
 		if (ret)
-			return ret;
-		list_del(&m->node);
-		drm_gem_object_put(m->obj);
-		kfree(m);
+			goto out;
+		if (m->va < addr && m_end > end) {
+			spare->va = end;
+			spare->size = m_end - end;
+			spare->obj = m->obj;
+			drm_gem_object_get(m->obj);
+			list_add(&spare->node, &vm->maps);
+			spare = NULL;
+			m->size = addr - m->va;
+		} else if (m->va < addr) {
+			m->size = addr - m->va;
+		} else if (m_end > end) {
+			m->va = end;
+			m->size = m_end - end;
+		} else {
+			list_del(&m->node);
+			drm_gem_object_put(m->obj);
+			kfree(m);
+		}
 	}
+	ret = 0;
+out:
+	kfree(spare);
 	agx_vm_flush(vm);
-	return 0;
+	return ret;
 }
 
 static int agx_vm_map_single(struct agx_vm *vm, struct sg_table *sgt, u64 offset, u64 range,
@@ -326,7 +354,7 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 
 	mutex_lock(&vm->lock);
 	if (flags & DRM_ASAHI_BIND_UNBIND) {
-		ret = handle || offset ? -EINVAL : agx_vm_unbind(vm, addr, end);
+		ret = handle || offset ? -EINVAL : agx_vm_clear(vm, addr, end);
 		goto out;
 	}
 	if (!(flags & (DRM_ASAHI_BIND_READ | DRM_ASAHI_BIND_WRITE))) {
@@ -345,7 +373,7 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 		goto out;
 	}
 	prot = flags & DRM_ASAHI_BIND_WRITE ? AGX_PROT_GPU_SHARED_RW : AGX_PROT_GPU_SHARED_RO;
-	ret = agx_vm_map(vm, obj, offset, range, addr, prot, single);
+	ret = agx_vm_clear(vm, addr, end) ?: agx_vm_map(vm, obj, offset, range, addr, prot, single);
 	drm_gem_object_put(obj);
 out:
 	mutex_unlock(&vm->lock);

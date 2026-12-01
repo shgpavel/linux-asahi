@@ -22,6 +22,7 @@
 #define AGX_EP_DOORBELL		0x21
 
 struct agx_cdm;
+struct dentry;
 struct agx_fw;
 struct apple_rtkit;
 struct device;
@@ -118,6 +119,7 @@ struct agx_device {
 	struct workqueue_struct *done_wq;
 	struct workqueue_struct *submit_wq;
 	bool registered;
+	struct dentry *debugfs;
 	struct delayed_work boot_work;
 	enum agx_stop stop;
 	bool crashed;

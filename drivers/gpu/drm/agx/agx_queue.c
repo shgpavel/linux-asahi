@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/bitops.h>
+#include <linux/debugfs.h>
+#include <linux/seq_file.h>
 #include <linux/device.h>
 #include <linux/dma-fence.h>
 #include <linux/dma-fence-chain.h>
@@ -24,6 +26,7 @@
 #define AGX_EVENT_DONE		1
 #define AGX_EVENT_OPENING	13
 #define AGX_RX_DUMP		0x40
+#define AGX_RX_SHOW		0x200
 
 static const char *agx_fence_driver(struct dma_fence *f)
 {
@@ -82,6 +85,19 @@ static void agx_rx_report(struct agx_device *adev)
 	}
 }
 
+static int agx_rx_show(struct seq_file *m, void *unused)
+{
+	struct agx_device *adev = m->private;
+	unsigned int i;
+
+	for (i = 0; i < AGX_NR_RX; i++) {
+		seq_printf(m, "%s state:\n", agx_rx_names[i]);
+		seq_hex_dump(m, "  ", DUMP_PREFIX_OFFSET, 16, 4, adev->rx_state[i], AGX_RX_SHOW, false);
+	}
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(agx_rx);
+
 static bool agx_drain_events(struct agx_device *adev)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
@@ -111,6 +127,19 @@ static bool agx_drain_events(struct agx_device *adev)
 	return ok;
 }
 
+static void agx_drain_rx(struct agx_device *adev)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	unsigned int i;
+
+	for (i = AGX_RX_EVENT + 1; i < AGX_NR_RX; i++) {
+		u32 write = ops->rx_write(adev->rx_state[i]);
+
+		if (ops->rx_read(adev->rx_state[i]) != write)
+			ops->rx_consume(adev->rx_state[i], write);
+	}
+}
+
 static void agx_done_work(struct work_struct *work)
 {
 	struct agx_device *adev = container_of(to_delayed_work(work), struct agx_device,
@@ -122,6 +151,7 @@ static void agx_done_work(struct work_struct *work)
 	spin_lock(&adev->flight_lock);
 	if (!agx_drain_events(adev))
 		WRITE_ONCE(adev->wedged, true);
+	agx_drain_rx(adev);
 	crashed = READ_ONCE(adev->crashed) || READ_ONCE(adev->wedged);
 	list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
 		if (crashed)
@@ -575,5 +605,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	if (!adev->submit_wq || !adev->done_wq)
 		return -ENOMEM;
 	adev->next_uuid = 3;
+	adev->debugfs = debugfs_create_dir("agx", NULL);
+	debugfs_create_file("rx", 0400, adev->debugfs, adev, &agx_rx_fops);
 	return 0;
 }
