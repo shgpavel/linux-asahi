@@ -174,3 +174,42 @@ void fw27_notifier(void *out, u64 threshold, u32 generation, u32 count, u32 cont
 	n->unk_10 = cpu_to_le32(0x50);
 	n->context = cpu_to_le32(context);
 }
+
+void fw27_notifier_rearm(void *notifier, u64 threshold, u32 generation, u32 count, u32 context)
+{
+	struct fw27_notifier *n = notifier;
+
+	n->threshold = cpu_to_le64(threshold);
+	n->generation = cpu_to_le32(generation);
+	n->count = cpu_to_le32(count);
+	n->unk_10 = cpu_to_le32(0x50);
+	n->context = cpu_to_le32(context);
+}
+
+u32 fw27_rx_read(const void *state)
+{
+	const volatile __le32 *r = state;
+
+	return le32_to_cpu(*r);
+}
+
+u32 fw27_rx_write(const void *state)
+{
+	const volatile __le32 *w = state + FW27_RX_WRITE;
+
+	return le32_to_cpu(*w);
+}
+
+void fw27_rx_consume(void *state, u32 read)
+{
+	volatile __le32 *r = state;
+
+	*r = cpu_to_le32(read);
+}
+
+u32 fw27_event_kind(const void *event)
+{
+	const volatile __le32 *k = event + offsetof(struct fw27_event, kind);
+
+	return le32_to_cpu(*k);
+}

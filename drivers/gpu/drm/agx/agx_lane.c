@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include <linux/device.h>
+#include <linux/io.h>
+#include <linux/mutex.h>
+#include <linux/printk.h>
+#include <linux/sizes.h>
+#include <linux/soc/apple/rtkit.h>
+#include <linux/string.h>
+#include <asm/tlbflush.h>
+
+#include "agx_device.h"
+#include "agx_fw.h"
+#include "agx_lane.h"
+#include "agx_uat.h"
+
+#define AGX_H			0xfffffc2000000000ULL
+#define AGX_WORK_BASE		(AGX_H + 0x200000000ULL)
+#define AGX_WORK_STRIDE		0x8000
+#define AGX_ALIAS_BASE		0x7100000000ULL
+#define AGX_LANE_CHANNEL	(AGX_LANE_PRIORITY * AGX_NR_STAGES + AGX_STAGE_COMPUTE)
+#define AGX_POOL_ID_MAX		59
+#define AGX_WORK_TAIL		0xc0
+#define AGX_SHARED_DUMP		0x60
+
+#define AGX_WORK_MSQ		0x1000
+#define AGX_WORK_NOTIFIER	0x1400
+#define AGX_WORK_TIME_START	0x1700
+#define AGX_WORK_TIME_END	0x1708
+#define AGX_WORK_THRESHOLD	0x1800
+#define AGX_WORK_SHARED		0x4000
+#define AGX_WORK_USER_TIME	0x40
+#define AGX_LANE_JOBS		0x100
+#define AGX_LANE_CONTEXT	0x140
+#define AGX_LANE_STAMP		0x1040
+#define AGX_CLIENT_SCRATCH	AGX_UAT_PAGE
+#define AGX_CLIENT_MARKER	(AGX_CLIENT_SCRATCH + AGX_CDM_SCRATCH_SIZE)
+
+static u32 agx_rd32(const void *p)
+{
+	return le32_to_cpu(READ_ONCE(*(const __le32 *)p));
+}
+
+static u64 agx_rd64(const void *p)
+{
+	return le64_to_cpu(READ_ONCE(*(const __le64 *)p));
+}
+
+static void agx_wr32(void *p, u32 v)
+{
+	WRITE_ONCE(*(__le32 *)p, cpu_to_le32(v));
+}
+
+static void agx_wr64(void *p, u64 v)
+{
+	WRITE_ONCE(*(__le64 *)p, cpu_to_le64(v));
+}
+
+static bool agx_reached(u32 cursor, u32 target, u32 capacity)
+{
+	return cursor < capacity && target < capacity &&
+	       (cursor + capacity - target) % capacity < capacity / 2;
+}
+
+static bool agx_stamp_reached(u32 stamp, u32 target)
+{
+	return (s32)(stamp - target) >= 0;
+}
+
+int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	struct agx_queue_va q = {
+		.uuid = uuid,
+		.priority = AGX_LANE_PRIORITY,
+		.compute = true,
+	};
+	void *unused;
+	int ret;
+
+	if (adev->fw->sizes->queue_jobs > AGX_LANE_CONTEXT - AGX_LANE_JOBS)
+		return -EINVAL;
+	mutex_lock(&adev->arena_lock);
+	ret = agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &l->queue, &l->queue_va) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &l->pointers, &l->pointers_va) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_LANE_RING_ENTRIES * sizeof(u64), &l->ring,
+			&l->ring_va) ?:
+	      agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &unused, &l->stats_va);
+	mutex_unlock(&adev->arena_lock);
+	if (ret)
+		return ret;
+	l->event = event;
+	l->published = 0;
+	q.pointers = l->pointers_va;
+	q.ring = l->ring_va;
+	q.jobs = l->pointers_va + AGX_LANE_JOBS;
+	q.context = l->pointers_va + AGX_LANE_CONTEXT;
+	q.private = l->queue_va + adev->fw->sizes->queue;
+
+	ops->queue_pointers(l->pointers, AGX_LANE_RING_ENTRIES, 0);
+	ops->queue_jobs(l->pointers + AGX_LANE_JOBS, q.jobs);
+	ops->queue_context(l->pointers + AGX_LANE_CONTEXT);
+	agx_wr32(l->pointers + AGX_LANE_STAMP, -AGX_STAMP_STEP);
+	return ops->queue(l->queue, &q);
+}
+
+int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc alloc, void *ctx,
+		  u64 client_va)
+{
+	u64 pa;
+	int ret;
+
+	mutex_lock(&adev->arena_lock);
+	w->work_va = AGX_WORK_BASE + (u64)adev->nr_works * AGX_WORK_STRIDE;
+	w->alias = AGX_ALIAS_BASE + (u64)adev->nr_works * AGX_UAT_PAGE;
+	ret = agx_alloc_at(adev, &adev->fw_space, w->work_va, AGX_UAT_PAGE, AGX_PROT_FW_PRIV_RW,
+			   &w->work, &pa) ?:
+	      agx_alloc_at(adev, &adev->fw_space, w->work_va + AGX_WORK_SHARED, AGX_UAT_PAGE,
+			   AGX_PROT_FW_SHARED_RW, &w->shared, NULL) ?:
+	      agx_space_map(&adev->ctx_low, w->alias, pa, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW);
+	if (!ret)
+		adev->nr_works++;
+	mutex_unlock(&adev->arena_lock);
+	if (ret)
+		return ret;
+
+	w->save_va = client_va;
+	w->scratch = client_va + AGX_CLIENT_SCRATCH;
+	w->marker = client_va + AGX_CLIENT_MARKER;
+	w->used = false;
+	return alloc(ctx, w->save_va, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW, &w->save) ?:
+	       alloc(ctx, w->scratch, AGX_CDM_SCRATCH_SIZE, AGX_PROT_GPU_SHARED_RW, NULL) ?:
+	       alloc(ctx, w->marker, AGX_CDM_MARKER_SIZE, AGX_PROT_GPU_SHARED_RW, NULL);
+}
+
+static u64 agx_pool_page(unsigned int i)
+{
+	unsigned int per = AGX_POOL_BUFFER_SIZE / SZ_4K;
+
+	return AGX_POOL_BUFFERS + (u64)(i / per) * AGX_POOL_BUFFER_STRIDE + (u64)(i % per) * SZ_4K;
+}
+
+int agx_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_alloc alloc,
+		  void *ctx, u32 id)
+{
+	struct agx_compute_pool p = {
+		.directory = AGX_POOL_DIRECTORY,
+		.entries = AGX_POOL_DIRECTORY_SIZE / sizeof(u64),
+		.pages = AGX_POOL_NR_BUFFERS * (AGX_POOL_BUFFER_SIZE / SZ_4K),
+		.id = id,
+	};
+	__le64 *dir;
+	unsigned int i;
+	int ret;
+
+	if (id > AGX_POOL_ID_MAX)
+		return -ENOSPC;
+	ret = alloc(ctx, AGX_POOL_DIRECTORY, AGX_POOL_DIRECTORY_SIZE, AGX_PROT_GPU_SHARED_RW,
+		    (void **)&dir);
+	if (ret)
+		return ret;
+	for (i = 0; i < AGX_POOL_NR_BUFFERS; i++) {
+		ret = alloc(ctx, AGX_POOL_BUFFERS + (u64)i * AGX_POOL_BUFFER_STRIDE,
+			    AGX_POOL_BUFFER_SIZE, AGX_PROT_GPU_SHARED_RW, NULL);
+		if (ret)
+			return ret;
+	}
+	for (i = 0; i < p.pages; i++)
+		dir[i] = cpu_to_le64(agx_pool_page(i));
+
+	mutex_lock(&adev->arena_lock);
+	ret = agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &pool->support, &pool->support_va) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &pool->shared_state,
+			&pool->shared_state_va);
+	mutex_unlock(&adev->arena_lock);
+	if (ret)
+		return ret;
+	p.shared_state = pool->shared_state_va;
+	adev->fw->ops->compute_support(pool->support, &p);
+	pool->submitted = 0;
+	return 0;
+}
+
+static int agx_cdm_encode(struct agx_device *adev, const struct agx_cdm_args *a, u32 count,
+			  u32 stamp)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	struct agx_work *w = a->work;
+	struct agx_compute job = {
+		.stream = a->stream,
+		.stream_end = a->stream_end,
+		.sampler_array = a->samplers,
+		.nr_samplers = a->nr_samplers,
+		.scratch = w->scratch,
+		.marker = w->marker,
+		.save_area = w->save_va,
+	};
+	struct agx_compute_hw hw = {
+		.work = w->work_va,
+		.microsequence = w->work_va + AGX_WORK_MSQ,
+		.register_alias = w->alias + adev->fw->sizes->compute_regs,
+		.queue = a->lane->queue_va,
+		.stats = a->lane->stats_va,
+		.support = a->pool->support_va,
+		.notifier = w->work_va + AGX_WORK_NOTIFIER,
+		.driver_stamp = w->work_va + AGX_WORK_SHARED,
+		.fw_stamp = a->lane->pointers_va + AGX_LANE_STAMP,
+		.time_start = w->work_va + AGX_WORK_TIME_START,
+		.time_end = w->work_va + AGX_WORK_TIME_END,
+		.user_time = w->work_va + AGX_WORK_SHARED + AGX_WORK_USER_TIME,
+		.identity = (u64)a->context << 32 | count,
+		.register_identity = (u64)a->context << 32 | 1,
+		.counter = count,
+		.generation = count,
+		.context = a->context,
+		.stamp = stamp,
+		.event = a->lane->event,
+		.ordinal = a->lane->published,
+	};
+	int ret;
+
+	ret = ops->compute_check(&job, &hw);
+	if (ret)
+		return ret;
+	ops->compute_work(w->work, &job, &hw);
+	ops->compute_microsequence(w->work + AGX_WORK_MSQ, &job, &hw);
+	if (w->used)
+		ops->notifier_rearm(w->work + AGX_WORK_NOTIFIER, hw.work + AGX_WORK_THRESHOLD,
+				    hw.generation, 0, hw.context);
+	else
+		ops->notifier(w->work + AGX_WORK_NOTIFIER, hw.work + AGX_WORK_THRESHOLD,
+			      hw.generation, 0, hw.context);
+	w->used = true;
+	memset(w->save, 0, AGX_UAT_PAGE);
+	agx_wr32(w->work + AGX_WORK_THRESHOLD, 1);
+	agx_wr32(w->shared, stamp - AGX_STAMP_STEP);
+	agx_wr64(w->shared + AGX_WORK_USER_TIME, a->times);
+	agx_wr64(w->shared + AGX_WORK_USER_TIME + 8, a->times ? a->times + 8 : 0);
+	return 0;
+}
+
+int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
+		    struct agx_cdm_ticket *t)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	struct agx_lane *l = a->lane;
+	u32 tail = AGX_CURSOR_TAIL_MMIO + agx_cursor_tail(AGX_LANE_PRIORITY, AGX_STAGE_COMPUTE);
+	struct agx_channel_kick kick = {
+		.queue = l->queue_va,
+		.event = l->event,
+		.stage = AGX_STAGE_COMPUTE,
+		.first = !l->published,
+	};
+	u32 slot, epoch, count;
+	int ret;
+
+	mutex_lock(&adev->cdm_lock);
+	epoch = adev->cdm_epoch % AGX_CHANNEL_ENTRIES;
+	if (readl(adev->sgx + tail) != epoch) {
+		dev_err(adev->dev, "compute channel tail is %u, not %u\n", readl(adev->sgx + tail),
+			epoch);
+		ret = -EBUSY;
+		goto out;
+	}
+	count = adev->cdm_count + 1;
+	slot = l->published % AGX_LANE_RING_ENTRIES;
+	t->stamp = (l->published + 1) * AGX_STAMP_STEP;
+	t->head = (slot + 1) % AGX_LANE_RING_ENTRIES;
+	t->epoch = (epoch + 1) % AGX_CHANNEL_ENTRIES;
+	ret = agx_cdm_encode(adev, a, count, t->stamp);
+	if (ret)
+		goto out;
+
+	kick.tag = count;
+	kick.head = t->head;
+	agx_wr32(a->pool->shared_state, ++a->pool->submitted);
+	agx_wr64(l->ring + slot * sizeof(u64), a->work->work_va);
+	ops->queue_write(l->pointers, t->head);
+	ops->channel_msg(adev->work_ring[AGX_LANE_CHANNEL] + epoch * adev->fw->sizes->channel_msg,
+			 &kick);
+	wmb();
+	dsb(sy);
+	__tlbi(aside1os, 0);
+	__tlbi(aside1os, AGX_ASID(a->context));
+	dsb(sy);
+	isb();
+	writel(t->epoch, adev->sgx + tail);
+	dsb(sy);
+	l->published++;
+	adev->cdm_count = count;
+	adev->cdm_epoch++;
+	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL,
+				       ops->work_kick(AGX_LANE_PRIORITY, AGX_STAGE_COMPUTE), NULL,
+				       false);
+out:
+	mutex_unlock(&adev->cdm_lock);
+	return ret;
+}
+
+bool agx_cdm_released(struct agx_device *adev, const struct agx_cdm_args *a,
+		      const struct agx_cdm_ticket *t, struct agx_cdm_state *s)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	u32 cursor = AGX_CURSOR_DONE_MMIO + agx_cursor_done(AGX_LANE_PRIORITY, AGX_STAGE_COMPUTE);
+
+	s->fw_stamp = agx_rd32(a->lane->pointers + AGX_LANE_STAMP);
+	s->driver_stamp = agx_rd32(a->work->shared);
+	s->pending = ops->notifier_pending(a->work->work + AGX_WORK_NOTIFIER);
+	s->done = ops->queue_done(a->lane->pointers);
+	s->read = ops->queue_read(a->lane->pointers);
+	s->channel_read = readl(adev->sgx + cursor);
+	s->channel_done = readl(adev->sgx + cursor + 8);
+
+	return agx_stamp_reached(s->fw_stamp, t->stamp) &&
+	       agx_stamp_reached(s->driver_stamp, t->stamp) && !s->pending &&
+	       agx_reached(s->done, t->head, AGX_LANE_RING_ENTRIES) &&
+	       agx_reached(s->read, t->head, AGX_LANE_RING_ENTRIES) &&
+	       agx_reached(s->channel_read, t->epoch, AGX_CHANNEL_ENTRIES) &&
+	       agx_reached(s->channel_done, t->epoch, AGX_CHANNEL_ENTRIES);
+}
+
+void agx_cdm_report(struct agx_device *adev, const struct agx_cdm_args *a,
+		    const struct agx_cdm_state *s, const char *what)
+{
+	struct agx_work *w = a->work;
+
+	dev_info(adev->dev,
+		 "compute job %s: stamps fw %#x driver %#x, notifier pending %u, queue done %u read %u, channel %u/%u, time %#llx..%#llx\n",
+		 what, s->fw_stamp, s->driver_stamp, s->pending, s->done, s->read,
+		 s->channel_read, s->channel_done, agx_rd64(w->work + AGX_WORK_TIME_START),
+		 agx_rd64(w->work + AGX_WORK_TIME_END));
+	if (strcmp(what, "released")) {
+		print_hex_dump(KERN_INFO, "agx work: ", DUMP_PREFIX_OFFSET, 16, 4,
+			       w->work + adev->fw->sizes->compute_work - AGX_WORK_TAIL,
+			       AGX_WORK_TAIL, false);
+		print_hex_dump(KERN_INFO, "agx shared: ", DUMP_PREFIX_OFFSET, 16, 4, w->shared,
+			       AGX_SHARED_DUMP, false);
+	}
+}

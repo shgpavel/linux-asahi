@@ -1,0 +1,100 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef __AGX_UAPI_H__
+#define __AGX_UAPI_H__
+
+#include <linux/dma-fence.h>
+#include <linux/kref.h>
+#include <linux/list.h>
+#include <linux/mutex.h>
+#include <linux/spinlock.h>
+#include <linux/types.h>
+#include <linux/wait.h>
+#include <linux/xarray.h>
+#include <drm/gpu_scheduler.h>
+
+#include "agx_lane.h"
+#include "agx_uat.h"
+
+#define AGX_VM_FIRST_SLOT	2
+#define AGX_VM_LAST_SLOT	57
+#define AGX_VM_POOL_ID(slot)	((slot) + 2)
+#define AGX_QUEUE_WORKS		2
+#define AGX_QUEUE_EVENTS	32
+#define AGX_CLIENT_BASE		0x7200000000ULL
+#define AGX_CLIENT_STRIDE	0x40000
+#define AGX_VM_KERNEL_MIN	0x20000000ULL
+
+struct agx_device;
+struct drm_file;
+struct drm_gem_object;
+
+struct agx_vm {
+	struct kref ref;
+	struct agx_device *adev;
+	struct mutex lock;
+	struct agx_uat uat;
+	struct agx_space low;
+	struct agx_space high;
+	struct list_head allocs;
+	struct list_head maps;
+	struct agx_pool pool;
+	u64 kernel_start;
+	u64 kernel_end;
+	u32 slot;
+	u32 clients;
+	atomic_t busy;
+	wait_queue_head_t idle;
+};
+
+struct agx_queue {
+	struct kref ref;
+	struct agx_device *adev;
+	struct agx_vm *vm;
+	struct agx_lane lane;
+	struct agx_work work[AGX_QUEUE_WORKS];
+	unsigned int next_work;
+	unsigned int event;
+	struct drm_gpu_scheduler sched;
+	struct drm_sched_entity entity;
+	struct mutex submit_lock;
+	struct dma_fence *last;
+	spinlock_t fence_lock;
+	u64 fence_context;
+	u64 seqno;
+};
+
+struct agx_job {
+	struct drm_sched_job base;
+	struct agx_queue *q;
+	struct dma_fence *done;
+	struct agx_cdm_args args;
+	struct agx_cdm_ticket ticket;
+	struct list_head flight;
+	unsigned long published;
+	bool counted;
+	bool done_init;
+};
+
+struct agx_file {
+	struct agx_device *adev;
+	struct xarray vms;
+	struct xarray queues;
+};
+
+int agx_uapi_register(struct agx_device *adev);
+int agx_uapi_queues_init(struct agx_device *adev);
+void agx_uapi_kick(struct agx_device *adev);
+
+struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kernel_end);
+void agx_vm_put(struct agx_vm *vm);
+int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle, u64 offset,
+		u64 range, u64 addr);
+int agx_vm_client(struct agx_vm *vm, u64 *va);
+int agx_vm_alloc(void *ctx, u64 va, size_t size, u64 prot, void **cpu);
+
+struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm);
+void agx_queue_put(struct agx_queue *q);
+int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
+		     const void *syncs, u32 in, u32 out);
+
+#endif

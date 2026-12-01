@@ -3,10 +3,13 @@
 #define __AGX_DEVICE_H__
 
 #include <linux/atomic.h>
+#include <linux/mutex.h>
 #include <linux/bits.h>
 #include <linux/ioport.h>
 #include <linux/types.h>
+#include <linux/spinlock.h>
 #include <linux/workqueue.h>
+#include <drm/drm_device.h>
 
 #include "agx_board.h"
 #include "agx_fw.h"
@@ -43,8 +46,20 @@ enum agx_stop {
 	AGX_STOP_BARRIER,
 	AGX_STOP_COMPUTE,
 	AGX_STOP_DISPATCH,
+	AGX_STOP_UAPI,
 	AGX_NR_STOPS,
 };
+
+enum agx_rx {
+	AGX_RX_EVENT,
+	AGX_RX_LOG,
+	AGX_RX_TRACE,
+	AGX_RX_STATS,
+	AGX_NR_RX,
+};
+
+#define AGX_EVENT_RING_SIZE	0x8000
+#define AGX_EVENT_ENTRIES	256
 
 enum agx_arena {
 	AGX_ARENA_RO,
@@ -54,6 +69,7 @@ enum agx_arena {
 };
 
 struct agx_device {
+	struct drm_device drm;
 	struct device *dev;
 	const struct agx_fw *fw;
 	struct agx_board board;
@@ -77,11 +93,28 @@ struct agx_device {
 	void *flist;
 	void *aux;
 	struct agx_cdm *cdm;
+	void *rx_state[AGX_NR_RX];
+	void *event_ring;
+	bool opening_event;
 	void *timestamps;
 	u64 timestamps_va;
 	void *boot_pointers;
 	u64 boot_queue;
 	atomic_t messages;
+	struct mutex arena_lock;
+	struct mutex cdm_lock;
+	u32 cdm_count;
+	u32 cdm_epoch;
+	u32 nr_works;
+	unsigned long vm_slots;
+	unsigned long queue_events;
+	u32 next_uuid;
+	spinlock_t flight_lock;
+	struct list_head flight;
+	struct delayed_work done_work;
+	struct workqueue_struct *done_wq;
+	struct workqueue_struct *submit_wq;
+	bool registered;
 	struct delayed_work boot_work;
 	enum agx_stop stop;
 	bool crashed;
@@ -98,6 +131,7 @@ int agx_flist(struct agx_device *adev);
 int agx_barrier(struct agx_device *adev);
 int agx_compute(struct agx_device *adev);
 int agx_dispatch(struct agx_device *adev);
+extern const struct drm_driver agx_drm_driver;
 int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot,
 		 void **cpu, u64 *pa);
 int agx_place(struct agx_device *adev, enum agx_arena a, size_t size, void **cpu, u64 *va);

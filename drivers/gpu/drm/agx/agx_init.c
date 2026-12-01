@@ -252,11 +252,11 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	      agx_place(adev, AGX_ARENA_RW, s->status_b, &mem.status_b, &va->status_b) ?:
 	      agx_place(adev, AGX_ARENA_RW, s->extra0, &mem.extra0, &va->extra0) ?:
 	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->extra1) ?:
-	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->event_state) ?:
-	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->log_state) ?:
-	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->trace_state) ?:
-	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &unused, &va->stats_state) ?:
-	      agx_place(adev, AGX_ARENA_RW, 0x8000, &unused, &va->event_ring) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &adev->rx_state[AGX_RX_EVENT], &va->event_state) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &adev->rx_state[AGX_RX_LOG], &va->log_state) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &adev->rx_state[AGX_RX_TRACE], &va->trace_state) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &adev->rx_state[AGX_RX_STATS], &va->stats_state) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_EVENT_RING_SIZE, &adev->event_ring, &va->event_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0x2c000, &unused, &va->log_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0xc000, &unused, &va->trace_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0x8000, &unused, &va->stats_ring) ?:
