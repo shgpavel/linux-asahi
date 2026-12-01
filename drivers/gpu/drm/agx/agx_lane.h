@@ -7,8 +7,12 @@
 #define AGX_LANE_PRIORITY	2
 #define AGX_LANE_RING_ENTRIES	0x500
 #define AGX_LANE_EVENT(index)	(32 + 3 * (index) + 2)
+#define AGX_LANE_EVENT_TA(index)	(32 + 3 * (index))
+#define AGX_LANE_EVENT_FRAGMENT(index)	(32 + 3 * (index) + 1)
+#define AGX_FIRST_QUEUE_UUID	5
 #define AGX_CHANNEL_ENTRIES	256
 #define AGX_STAMP_STEP		0x100
+#define AGX_LANE_STAMP		0x1040
 #define AGX_POOL_DIRECTORY	0x7002cc0000ULL
 #define AGX_POOL_DIRECTORY_SIZE	0x18000
 #define AGX_POOL_BUFFERS	0x7003108000ULL
@@ -87,6 +91,8 @@ struct agx_cdm_state {
 };
 
 int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event);
+int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event, bool compute,
+		   const struct agx_lane *owner, u32 stamp);
 int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc alloc, void *ctx,
 		  u64 client_va);
 int agx_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_alloc alloc,

@@ -203,8 +203,10 @@ static int agx_map_positional(struct agx_device *adev, u64 *slot_pa, u64 *shared
 			return ret;
 		if (agx_shared_pages[i] == AGX_SUPPORT_VERSION)
 			*(__le32 *)cpu = cpu_to_le32(1);
-		else if (agx_shared_pages[i] == AGX_SLOT_TABLE)
+		else if (agx_shared_pages[i] == AGX_SLOT_TABLE) {
 			*slot_pa = pa;
+			adev->slot_table = cpu;
+		}
 		else if (agx_shared_pages[i] == AGX_SHARED_PAGE)
 			*shared_pa = pa;
 	}

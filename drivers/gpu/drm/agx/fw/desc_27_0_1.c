@@ -50,6 +50,8 @@ static const struct agx_fw_sizes fw27_sizes = {
 	.compute_microsequence = sizeof(struct fw27_compute_msq),
 	.compute_support = sizeof(struct fw27_compute_support),
 	.compute_regs = offsetof(struct fw27_compute_work, regs),
+	.ta_regs = offsetof(struct fw27_ta_work, regs),
+	.fragment_regs = offsetof(struct fw27_fragment_work, regs),
 	.compute_regs_size = sizeof_field(struct fw27_compute_work, regs),
 };
 
@@ -97,6 +99,8 @@ static const struct agx_fw_ops fw27_ops = {
 	.compute_work = fw27_compute_work,
 	.compute_microsequence = fw27_compute_microsequence,
 	.compute_support = fw27_compute_support,
+	.tvb_page = fw27_tvb_page,
+	.buffer_descriptor = fw27_buffer_descriptor,
 };
 
 static const struct agx_fw fw27_b000 = {

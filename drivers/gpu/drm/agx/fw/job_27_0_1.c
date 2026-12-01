@@ -15,7 +15,22 @@
 #define FW27_COMPUTE_MSQ_RESTART	0x160
 #define FW27_COMPUTE_MSQ_BACK		0x258
 #define FW27_MERGE_NUMERATOR		0x3fddb3d9
-#define FW27_NR_SCENES			80
+#define FW27_NR_SCENES			AGX_NR_SCENES
+#define FW27_TVB_PAGE			0x4000
+#define FW27_TVB_BLOCKS			AGX_TVB_BLOCKS
+#define FW27_TVB_BLOCK_PAGES		4
+#define FW27_TVB_BLOCK_SIZE		AGX_TVB_BLOCK_SIZE
+#define FW27_TVB_MAX_BLOCKS		6579
+#define FW27_TVB_BUDGET			2193
+#define FW27_TVB_ID_UNIT		0x8000
+#define FW27_TVB_FIRST_ID		((AGX_TVB_BLOCK_BASE - AGX_CONTEXT_BASE) / FW27_TVB_ID_UNIT)
+#define FW27_TVB_ID_STRIDE		(AGX_TVB_BLOCK_STRIDE / FW27_TVB_ID_UNIT)
+#define FW27_TVB_PAGE_ALIAS		AGX_TVB_PAGE_ALIAS
+#define FW27_TVB_PAGE_LIST		AGX_TVB_PAGE_LIST
+#define FW27_CONTEXT_BASE		AGX_CONTEXT_BASE
+#define FW27_SCENE_RECORD		0x80
+#define FW27_SCENE_CYCLE		(AGX_TVB_CYCLE - AGX_CONTEXT_BASE)
+#define FW27_SCENE_CYCLE_STRIDE		AGX_SCENE_CYCLE_STRIDE
 #define FW27_MAX_TIB_BLOCKS		128
 
 struct fw27_geometry {
@@ -919,5 +934,72 @@ void fw27_compute_support(void *out, const struct agx_compute_pool *pool)
 	s->entries = cpu_to_le32(pool->entries);
 	s->first = cpu_to_le32(pool->pages % pool->entries);
 	s->pages = cpu_to_le32(pool->pages);
+	s->table = cpu_to_le64(pool->table);
+	s->table_words = cpu_to_le32(pool->buffers * 8);
 	s->shared_state = cpu_to_le64(pool->shared_state);
+}
+
+static void fw27_put32(void *out, u32 off, u32 v)
+{
+	*(__le32 *)(out + off) = cpu_to_le32(v);
+}
+
+static void fw27_put64(void *out, u32 off, u64 v)
+{
+	memcpy(out + off, &(__le64){ cpu_to_le64(v) }, sizeof(v));
+}
+
+void fw27_tvb_page(void *out, const struct agx_tvb_va *t, u64 va)
+{
+	unsigned int i, j;
+
+	memset(out, 0, FW27_TVB_PAGE);
+	if (va == t->manager) {
+		fw27_put32(out, 0x0c, t->slot);
+		fw27_put64(out, 0x20, t->pages);
+		fw27_put32(out, 0x28, FW27_TVB_PAGE_ALIAS - FW27_CONTEXT_BASE);
+		fw27_put32(out, 0x2c, 0x10);
+		fw27_put32(out, 0x30, FW27_TVB_PAGE_LIST);
+		fw27_put32(out, 0x34, FW27_TVB_BLOCKS * FW27_TVB_BLOCK_PAGES);
+		fw27_put32(out, 0x38, FW27_TVB_MAX_BLOCKS);
+		fw27_put32(out, 0x3c, FW27_TVB_BLOCKS);
+		fw27_put64(out, 0x44, t->blocks);
+		fw27_put64(out, 0x4c, t->control);
+		fw27_put32(out, 0x54, FW27_TVB_BLOCKS * FW27_TVB_BLOCK_PAGES - 1);
+		fw27_put32(out, 0x58, FW27_TVB_BLOCK_SIZE);
+		fw27_put64(out, 0x64, t->counter);
+		fw27_put32(out, 0x7c, FW27_TVB_MAX_BLOCKS * FW27_TVB_BLOCK_PAGES);
+		fw27_put32(out, 0x80, FW27_TVB_BUDGET * FW27_TVB_BLOCK_PAGES);
+		fw27_put32(out, 0x84, 0x248000);
+	} else if (va == t->control) {
+		fw27_put32(out, 0x00, FW27_TVB_BLOCKS);
+		fw27_put32(out, 0x04, FW27_TVB_BLOCKS);
+		fw27_put32(out, 0x60, 1);
+	} else if (va == t->counter) {
+		fw27_put32(out, 0x00, 1);
+	} else if (va == t->blocks) {
+		for (i = 0; i < FW27_TVB_BLOCKS; i++)
+			fw27_put32(out, i * 8, FW27_TVB_FIRST_ID + i * FW27_TVB_ID_STRIDE);
+	} else if (va == t->pages) {
+		for (i = 0; i < FW27_TVB_BLOCKS; i++)
+			for (j = 0; j < FW27_TVB_BLOCK_PAGES; j++)
+				fw27_put32(out, (i * FW27_TVB_BLOCK_PAGES + j) * 4,
+					   FW27_TVB_FIRST_ID + i * FW27_TVB_ID_STRIDE + j);
+	} else if (va == t->scenes) {
+		for (i = 0; i < FW27_NR_SCENES; i++) {
+			void *r = out + i * FW27_SCENE_RECORD;
+
+			fw27_put64(r, 0x00, t->pool_slots + i * 4);
+			fw27_put64(r, 0x08, t->scene_list + i * 4);
+			fw27_put64(r, 0x28, FW27_SCENE_CYCLE + i * FW27_SCENE_CYCLE_STRIDE);
+			fw27_put64(r, 0x40, t->control + 0x40);
+			fw27_put64(r, 0x48, BIT_ULL(32));
+		}
+	}
+}
+
+void fw27_buffer_descriptor(void *out, u64 page_list, u32 pages)
+{
+	fw27_put32(out, 0, (u32)(page_list >> 4) & ~7u);
+	fw27_put32(out, 4, pages);
 }
