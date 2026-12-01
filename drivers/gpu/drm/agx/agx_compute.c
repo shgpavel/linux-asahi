@@ -45,7 +45,9 @@ static int agx_cdm_client_alloc(void *ctx, u64 va, size_t size, u64 prot, void *
 {
 	struct agx_device *adev = ctx;
 
-	return agx_alloc_at(adev, &adev->ctx1_low, va, size, prot, cpu, NULL);
+	if (cpu)
+		return agx_alloc_at(adev, &adev->ctx1_low, va, size, prot, cpu, NULL);
+	return agx_alloc_pages(adev, &adev->ctx1_low, va, size, prot);
 }
 
 static int agx_cdm_setup(struct agx_device *adev)
