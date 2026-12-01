@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef __AGX_RENDER_H__
+#define __AGX_RENDER_H__
+
+#include <linux/types.h>
+#include <uapi/drm/asahi_drm.h>
+
+#include "agx_fw.h"
+#include "agx_job.h"
+#include "agx_lane.h"
+
+#define AGX_RENDER_WORKS	2
+#define AGX_FIRST_POOL_ID	3
+#define AGX_LAST_POOL_ID	59
+#define AGX_NR_POOL_IDS		(AGX_LAST_POOL_ID + 1)
+#define AGX_RENDER_SPAN		0x100000000ULL
+#define AGX_RENDER_PRIVATE_SIZE	0x18000000ULL
+#define AGX_RENDER_RESERVED	(AGX_CONTEXT_BASE + 0x80000)
+#define AGX_RENDER_RESERVED_END	(AGX_TVB_PAGE_ALIAS + AGX_TVB_PAGE_LIST)
+
+struct agx_device;
+struct agx_space;
+
+struct agx_rctx {
+	struct agx_space *space;
+	agx_client_alloc alloc;
+	void *alloc_ctx;
+	u64 private;
+	u32 context;
+	u32 id;
+	struct agx_tvb_va tvb;
+	u32 submitted;
+	u32 counted;
+	u32 next_scene;
+	bool initialized;
+};
+
+struct agx_rwork {
+	void *work;
+	void *shared;
+	u64 va;
+	u64 alias;
+	bool used;
+};
+
+struct agx_rlanes {
+	struct agx_rctx *rctx;
+	struct agx_lane ta;
+	struct agx_lane fragment;
+	struct agx_rwork work[AGX_RENDER_WORKS];
+	void *meta;
+	u64 meta_va;
+	u64 scratch_va;
+	u64 scratch_backed;
+	u32 heads[2];
+	u32 published;
+	u32 next_work;
+	u32 uuids[2];
+};
+
+struct agx_rargs {
+	struct agx_rlanes *lanes;
+	struct drm_asahi_cmd_render cmd;
+	u64 times[4];
+};
+
+struct agx_rticket {
+	struct agx_rwork *work;
+	u32 stamps[2];
+	u32 heads[2];
+	u32 epochs[2];
+	u32 scene;
+};
+
+struct agx_rstate {
+	u32 fw_stamps[2];
+	u32 driver_stamps[2];
+	u32 pending;
+	u32 done[2];
+	u32 read[2];
+	u32 channel_read[2];
+	u32 channel_done[2];
+};
+
+int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space *space,
+		  agx_client_alloc alloc, void *ctx, u64 private, u32 context, u32 id);
+void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c);
+int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,
+		    u32 uuid_ta, u32 uuid_fragment);
+int agx_render_validate(const struct drm_asahi_cmd_render *cmd, u64 *scratch);
+int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratch);
+int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struct agx_rticket *t);
+bool agx_render_released(struct agx_device *adev, const struct agx_rargs *a,
+			 const struct agx_rticket *t, struct agx_rstate *s);
+void agx_render_report(struct agx_device *adev, const struct agx_rargs *a,
+		       const struct agx_rticket *t, const struct agx_rstate *s, const char *what);
+
+#endif
