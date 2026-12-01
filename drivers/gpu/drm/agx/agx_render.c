@@ -5,6 +5,7 @@
 #include <linux/firmware.h>
 #include <linux/io.h>
 #include <linux/ktime.h>
+#include <linux/module.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/soc/apple/rtkit.h>
@@ -102,6 +103,40 @@
 
 #define AGX_RENDER_FW		"agx/render.bin"
 #define AGX_RENDER_MAGIC	0x52584741
+
+enum agx_rdr_view {
+	AGX_RDR_VIEW_RW,
+	AGX_RDR_VIEW_RO,
+	AGX_RDR_VIEW_NONE,
+};
+
+static const char * const agx_rdr_view_names[] = {
+	[AGX_RDR_VIEW_RW] = "rw",
+	[AGX_RDR_VIEW_RO] = "ro",
+	[AGX_RDR_VIEW_NONE] = "none",
+};
+
+static char *render_alias = "none";
+module_param(render_alias, charp, 0444);
+MODULE_PARM_DESC(render_alias, "client view of the TA and fragment Work pages: rw (Gravity's alias), ro, none (default; the firmware reads the register lists through its own context)");
+
+static char *render_pages = "rw";
+module_param(render_pages, charp, 0444);
+MODULE_PARM_DESC(render_pages, "client view of the firmware's tiler page list: rw (default; the tiler writes it through the client context), ro, none");
+
+static const u64 agx_rdr_view_prot[] = {
+	[AGX_RDR_VIEW_RW] = AGX_PROT_GPU_SHARED_RW,
+	[AGX_RDR_VIEW_RO] = AGX_PROT_GPU_SHARED_RO,
+};
+
+static int agx_rdr_view(struct agx_device *adev, const char *name, const char *value)
+{
+	int view = sysfs_match_string(agx_rdr_view_names, value);
+
+	if (view < 0)
+		dev_err(adev->dev, "unknown %s view %s\n", name, value);
+	return view;
+}
 
 struct agx_rdr {
 	struct agx_lane ta;
@@ -244,10 +279,14 @@ static int agx_rdr_tvb(struct agx_device *adev, struct agx_rdr *r)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
 	struct agx_tvb_va *t = &r->tvb;
+	int view = agx_rdr_view(adev, "render_pages", render_pages);
 	void *low, *high;
 	u64 high_pa, off;
 	unsigned int i;
 	int ret;
+
+	if (view < 0)
+		return view;
 
 	*t = (struct agx_tvb_va) {
 		.manager = AGX_RDR_TVB + AGX_TVB_MANAGER,
@@ -288,11 +327,15 @@ static int agx_rdr_tvb(struct agx_device *adev, struct agx_rdr *r)
 	for (off = 0; off < AGX_TVB_HIGH; off += AGX_UAT_PAGE)
 		ops->tvb_page(high + off, t, t->blocks + off);
 
-	ret = agx_space_map(&adev->ctx1_low, AGX_TVB_PAGE_ALIAS,
-			    high_pa + AGX_TVB_PAGES - AGX_TVB_BLOCK_LIST, AGX_TVB_PAGE_LIST,
-			    AGX_PROT_GPU_SHARED_RW);
-	if (ret)
-		return ret;
+	if (view != AGX_RDR_VIEW_NONE) {
+		ret = agx_space_map(&adev->ctx1_low, AGX_TVB_PAGE_ALIAS,
+				    high_pa + AGX_TVB_PAGES - AGX_TVB_BLOCK_LIST, AGX_TVB_PAGE_LIST,
+				    agx_rdr_view_prot[view]);
+		if (ret)
+			return ret;
+	}
+	dev_info(adev->dev, "render views: Work alias %s, tiler page list %s\n", render_alias,
+		 render_pages);
 	ops->buffer_descriptor(adev->slot_table + AGX_RDR_SLOT * 16, AGX_TVB_PAGE_ALIAS,
 			       AGX_TVB_NR_PAGES);
 	return 0;
@@ -300,8 +343,12 @@ static int agx_rdr_tvb(struct agx_device *adev, struct agx_rdr *r)
 
 static int agx_rdr_work(struct agx_device *adev, struct agx_rdr *r)
 {
+	int view = agx_rdr_view(adev, "render_alias", render_alias);
 	u64 pa;
 	int ret, i;
+
+	if (view < 0)
+		return view;
 
 	ret = agx_alloc_at(adev, &adev->fw_space, AGX_RDR_WORK, AGX_RW_PRIVATE,
 			   AGX_PROT_FW_PRIV_RW, &r->work, &pa) ?:
@@ -314,9 +361,10 @@ static int agx_rdr_work(struct agx_device *adev, struct agx_rdr *r)
 		u64 page = pa + i * AGX_RW_FRAGMENT_PAGE;
 
 		ret = agx_space_map(&adev->ctx_low, alias, page, AGX_UAT_PAGE,
-				    AGX_PROT_GPU_SHARED_RW) ?:
-		      agx_space_map(&adev->ctx1_low, alias, page, AGX_UAT_PAGE,
 				    AGX_PROT_GPU_SHARED_RW);
+		if (!ret && view != AGX_RDR_VIEW_NONE)
+			ret = agx_space_map(&adev->ctx1_low, alias, page, AGX_UAT_PAGE,
+					    agx_rdr_view_prot[view]);
 		if (ret)
 			return ret;
 	}
@@ -634,6 +682,23 @@ static bool agx_rdr_released(struct agx_device *adev, struct agx_rdr *r,
 	return done;
 }
 
+static void agx_rdr_events(struct agx_device *adev)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	const void *state = adev->rx_state[AGX_RX_EVENT];
+	u32 size = adev->fw->sizes->event_msg;
+	u32 read = ops->rx_read(state), write = ops->rx_write(state), shown = 0;
+
+	dev_info(adev->dev, "event ring read %u write %u\n", read, write);
+	while (read != write && read < AGX_EVENT_ENTRIES && shown++ < AGX_RDR_SHOWN) {
+		const void *event = adev->event_ring + read * size;
+
+		dev_info(adev->dev, "event %u: kind %u\n", read, ops->event_kind(event));
+		print_hex_dump(KERN_INFO, "agx event: ", DUMP_PREFIX_OFFSET, 16, 4, event, size, false);
+		read = (read + 1) % AGX_EVENT_ENTRIES;
+	}
+}
+
 static void agx_rdr_report(struct agx_device *adev, struct agx_rdr *r, const struct agx_render *j,
 			   const struct agx_rdr_state *st, const char *what)
 {
@@ -658,6 +723,7 @@ static void agx_rdr_report(struct agx_device *adev, struct agx_rdr *r, const str
 			       r->scratch + meta + AGX_META_FRAGMENT_STATUS - 0x40, 0x80, false);
 		print_hex_dump(KERN_INFO, "agx shared: ", DUMP_PREFIX_OFFSET, 16, 4,
 			       r->shared + AGX_RS_TA_STAMP, 0x90, false);
+		agx_rdr_events(adev);
 	}
 }
 
