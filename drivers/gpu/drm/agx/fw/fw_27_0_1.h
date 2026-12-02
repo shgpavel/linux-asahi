@@ -35,10 +35,12 @@ static inline struct fw27_le56 fw27_le56(u64 v)
 #define FW27_VA_WINDOW_LIMIT	0xe00000
 #define FW27_MCC_SIZE		0x18000
 
+#define FW27_CTRL_GROW		0x08
 #define FW27_CTRL_DESTROY	0x13
 #define FW27_CTRL_INIT		0x15
 #define FW27_CTRL_OPENING	0x20
 #define FW27_CTRL_ENTRIES	256
+#define FW27_EVENT_GROW		6
 
 #define FW27_MSG_INIT		0x81ULL
 #define FW27_MSG_WORK		0x83ULL
@@ -607,6 +609,12 @@ struct fw27_control {
 		AT(0x34, __le32 open_enable);
 		AT(0x08, u8 destroy_state[AGX_NR_CONTEXT_STATE]);
 		AT(0x0c, __le64 destroy_context);
+		AT(0x04, __le32 grow_ok);
+		AT(0x08, __le32 grow_slot);
+		AT(0x0c, __le32 grow_context);
+		AT(0x10, __le32 grow_counter);
+		AT(0x14, __le32 grow_subpipe);
+		AT(0x18, __le64 grow_halt);
 		u8 raw[0x40];
 	} __packed;
 } __packed;
@@ -1022,6 +1030,7 @@ u32 fw27_rx_read(const void *state);
 u32 fw27_rx_write(const void *state);
 void fw27_rx_consume(void *state, u32 read);
 u32 fw27_event_kind(const void *event);
+bool fw27_grow_request(const void *event, struct agx_grow_req *r);
 u32 fw27_notifier_pending(const void *notifier);
 int fw27_graph(const struct agx_board *board, const struct agx_graph_va *va, u32 entropy,
 	       const struct agx_graph_mem *mem);
@@ -1029,6 +1038,7 @@ void fw27_map_notify(void *status_b, u64 state, u64 ring);
 void fw27_opening_flist(void *out, const struct agx_flist_va *va);
 void fw27_opening_control(void *out, const struct agx_flist_va *va);
 void fw27_destroy_context(void *out, u64 context, const u8 state[AGX_NR_CONTEXT_STATE]);
+void fw27_grow_reply(void *out, const struct agx_grow_req *r, bool grown);
 
 void fw27_power(struct fw27_power *out, const struct agx_board *board,
 		const struct agx_graph_va *va, u32 entropy);

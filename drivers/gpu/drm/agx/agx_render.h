@@ -86,6 +86,7 @@ struct agx_rstate {
 int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space *space,
 		  agx_client_alloc alloc, void *ctx, u64 private, u32 context, u32 id);
 void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c);
+int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r);
 int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,
 		    u32 uuid_ta, u32 uuid_fragment);
 int agx_render_validate(const struct drm_asahi_cmd_render *cmd, u64 *scratch);

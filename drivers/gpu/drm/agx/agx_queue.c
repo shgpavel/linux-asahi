@@ -18,6 +18,7 @@
 
 #include "agx_device.h"
 #include "agx_fw.h"
+#include "agx_render.h"
 #include "agx_uapi.h"
 
 #define AGX_QUEUE_TIMEOUT_MS	10000
@@ -113,8 +114,17 @@ static bool agx_drain_events(struct agx_device *adev)
 	while (read != write) {
 		void *event = adev->event_ring + read * size;
 		u32 kind = ops->event_kind(event);
+		struct agx_grow_req r;
 
-		if (kind != AGX_EVENT_DONE && kind != AGX_EVENT_OPENING) {
+		if (ops->grow_request(event, &r)) {
+			if (adev->grow_tail - adev->grow_head < AGX_GROW_QUEUE) {
+				adev->grows[adev->grow_tail++ % AGX_GROW_QUEUE] = r;
+				queue_work(adev->grow_wq, &adev->grow_work);
+			} else {
+				dev_err(adev->dev, "tiler growth requests overflow\n");
+				ok = false;
+			}
+		} else if (kind != AGX_EVENT_DONE && kind != AGX_EVENT_OPENING) {
 			dev_err(adev->dev, "firmware event %u at %u; the GPU stays down until reboot\n",
 				kind, read);
 			print_hex_dump(KERN_ERR, "agx event: ", DUMP_PREFIX_OFFSET, 16, 4, event, size,
@@ -158,6 +168,27 @@ static void agx_scan_trace(struct agx_device *adev, u32 read, u32 write)
 			continue;
 		if (adev->partial_renders++ < 8)
 			dev_info(adev->dev, "firmware partial render, queue %#llx\n", agx_rd64(e + 0x24));
+	}
+}
+
+static void agx_grow_work(struct work_struct *work)
+{
+	struct agx_device *adev = container_of(work, struct agx_device, grow_work);
+	struct agx_grow_req r;
+
+	for (;;) {
+		spin_lock(&adev->flight_lock);
+		if (adev->grow_head == adev->grow_tail) {
+			spin_unlock(&adev->flight_lock);
+			return;
+		}
+		r = adev->grows[adev->grow_head++ % AGX_GROW_QUEUE];
+		spin_unlock(&adev->flight_lock);
+		if (agx_render_grow(adev, &r)) {
+			dev_err(adev->dev, "cannot answer the tiler growth request; the GPU stays down until reboot\n");
+			WRITE_ONCE(adev->wedged, true);
+			agx_uapi_kick(adev);
+		}
 	}
 }
 
@@ -747,7 +778,9 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	INIT_DELAYED_WORK(&adev->done_work, agx_done_work);
 	adev->submit_wq = alloc_ordered_workqueue("agx-submit", 0);
 	adev->done_wq = alloc_ordered_workqueue("agx-done", WQ_HIGHPRI);
-	if (!adev->submit_wq || !adev->done_wq)
+	adev->grow_wq = alloc_ordered_workqueue("agx-grow", WQ_HIGHPRI);
+	INIT_WORK(&adev->grow_work, agx_grow_work);
+	if (!adev->submit_wq || !adev->done_wq || !adev->grow_wq)
 		return -ENOMEM;
 	adev->next_uuid = AGX_FIRST_QUEUE_UUID;
 	set_bit(AGX_FIRST_POOL_ID, &adev->pool_ids);

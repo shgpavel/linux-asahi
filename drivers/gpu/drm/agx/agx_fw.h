@@ -197,6 +197,14 @@ struct agx_flist_va {
 	u32 pages;
 };
 
+struct agx_grow_req {
+	u32 context;
+	u32 slot;
+	u32 counter;
+	u32 subpipe;
+	u64 halt;
+};
+
 struct agx_fw_ops {
 	int (*windows)(const struct agx_board *board, u64 base, struct agx_window *out);
 	void (*handoff)(void *page);
@@ -210,6 +218,7 @@ struct agx_fw_ops {
 	u32 (*rx_write)(const void *state);
 	void (*rx_consume)(void *state, u32 read);
 	u32 (*event_kind)(const void *event);
+	bool (*grow_request)(const void *event, struct agx_grow_req *r);
 	u32 (*notifier_pending)(const void *notifier);
 	int (*graph)(const struct agx_board *board, const struct agx_graph_va *va,
 		     u32 entropy, const struct agx_graph_mem *mem);
@@ -221,6 +230,7 @@ struct agx_fw_ops {
 	void (*opening_flist)(void *out, const struct agx_flist_va *va);
 	void (*opening_control)(void *out, const struct agx_flist_va *va);
 	void (*destroy_context)(void *out, u64 context, const u8 state[AGX_NR_CONTEXT_STATE]);
+	void (*grow_reply)(void *out, const struct agx_grow_req *r, bool grown);
 
 	int (*queue)(void *out, const struct agx_queue_va *va);
 	void (*queue_pointers)(void *out, u32 capacity, u32 write);
