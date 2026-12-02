@@ -535,6 +535,8 @@ static int agx_queue_render(struct agx_queue *q, u64 scratch)
 		q->rlanes = l;
 	}
 	ret = agx_rlanes_reserve(adev, q->rlanes, scratch);
+	if (!ret)
+		agx_rctx_reserve(adev, c);
 out:
 	mutex_unlock(&vm->lock);
 	return ret;
