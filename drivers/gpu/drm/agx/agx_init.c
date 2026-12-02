@@ -13,6 +13,29 @@
 #include "agx_fw.h"
 #include "agx_uat.h"
 
+enum agx_mac_obj {
+	AGX_MAC_HWDATA,
+	AGX_MAC_REGION_C,
+	AGX_MAC_EXTRA0,
+	AGX_MAC_STATUS_B,
+	AGX_MAC_STATS1,
+	AGX_MAC_STATS2,
+	AGX_MAC_STATS3,
+	AGX_NR_MAC_OBJS,
+};
+
+struct agx_mac_word {
+	u8 obj;
+	u32 off;
+	u32 val;
+};
+
+#include "agx_mac_init.h"
+
+static bool mac_init;
+module_param(mac_init, bool, 0444);
+MODULE_PARM_DESC(mac_init, "experiment: overwrite the init data words that differ from macOS's (hypervisor dump) with macOS's values");
+
 #define AGX_H			0xfffffc2000000000ULL
 #define AGX_H_ROOT_INDEX	((AGX_H >> 36) & 63)
 #define AGX_RO_ARENA		(AGX_H + 0x01000000)
@@ -21,6 +44,7 @@
 #define AGX_PRIV_ARENA		(AGX_H + 0xc1000000)
 #define AGX_WINDOW_ARENA	(AGX_H + 0x180200000)
 #define AGX_SLOT_TABLE		(AGX_H + 0x128000)
+#define AGX_STATS_SIZE		0x8000
 #define AGX_SHARED_PAGE		(AGX_H + 0x130000)
 #define AGX_SUPPORT_VERSION	(AGX_H + 0x1b0000)
 #define AGX_RESUME		(AGX_H + 0x1b8000)
@@ -254,6 +278,7 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 {
 	const struct agx_fw_sizes *s = adev->fw->sizes;
 	struct agx_window windows[AGX_NR_WINDOWS];
+	void *stats[ARRAY_SIZE(va->stats)];
 	struct agx_graph_mem mem;
 	u64 phys = adev->board.sgx_base;
 	void *unused;
@@ -292,7 +317,7 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	if (ret)
 		return ret;
 	for (i = 0; i < ARRAY_SIZE(va->stats); i++) {
-		ret = agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &unused, &va->stats[i]);
+		ret = agx_place(adev, AGX_ARENA_PRIV, AGX_STATS_SIZE, &stats[i], &va->stats[i]);
 		if (ret)
 			return ret;
 	}
@@ -326,6 +351,31 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	ret = adev->fw->ops->graph(&adev->board, va, get_random_u32(), &mem);
 	if (ret)
 		return ret;
+	if (mac_init) {
+		void *base[AGX_NR_MAC_OBJS] = {
+			[AGX_MAC_HWDATA] = mem.hwdata, [AGX_MAC_REGION_C] = mem.region_c,
+			[AGX_MAC_EXTRA0] = mem.extra0, [AGX_MAC_STATUS_B] = mem.status_b,
+			[AGX_MAC_STATS1] = stats[1], [AGX_MAC_STATS2] = stats[2],
+			[AGX_MAC_STATS3] = stats[3],
+		};
+		size_t size[AGX_NR_MAC_OBJS] = {
+			[AGX_MAC_HWDATA] = s->hwdata, [AGX_MAC_REGION_C] = s->region_c,
+			[AGX_MAC_EXTRA0] = s->extra0, [AGX_MAC_STATUS_B] = s->status_b,
+			[AGX_MAC_STATS1] = AGX_STATS_SIZE, [AGX_MAC_STATS2] = AGX_STATS_SIZE,
+			[AGX_MAC_STATS3] = AGX_STATS_SIZE,
+		};
+		unsigned int n = 0;
+
+		for (i = 0; i < ARRAY_SIZE(agx_mac_words); i++) {
+			const struct agx_mac_word *w = &agx_mac_words[i];
+
+			if (w->off + 4 > size[w->obj])
+				continue;
+			*(__le32 *)(base[w->obj] + w->off) = cpu_to_le32(w->val);
+			n++;
+		}
+		dev_info(adev->dev, "init data: %u words set to macOS's values\n", n);
+	}
 	adev->status_a = mem.status_a;
 	adev->status_b = mem.status_b;
 	adev->control_ring = mem.control_ring;

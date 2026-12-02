@@ -134,6 +134,14 @@ static char *render_pages = "rw";
 module_param(render_pages, charp, 0444);
 MODULE_PARM_DESC(render_pages, "client view of the firmware's tiler page list: rw (default; the tiler writes it through the client context), ro, none");
 
+static bool tvb_discard = true;
+module_param(tvb_discard, bool, 0444);
+MODULE_PARM_DESC(tvb_discard, "give the tiler a mapped discard page (header + 0x84 as a full address; Gravity wrote only its low word)");
+
+static unsigned int tvb_desc;
+module_param(tvb_desc, uint, 0444);
+MODULE_PARM_DESC(tvb_desc, "parameter-buffer descriptor ring state: 0 Gravity's (invalid, empty), 1 valid, 2 valid and full, 3 full");
+
 static unsigned int tvb_blocks = AGX_TVB_BLOCKS;
 module_param(tvb_blocks, uint, 0444);
 MODULE_PARM_DESC(tvb_blocks, "initial tiler blocks of 128 KiB per GPU context (11 to 352, default 11)");
@@ -322,6 +330,7 @@ static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_
 		.blocks = tvb + AGX_TVB_BLOCK_LIST,
 		.pages = tvb + AGX_TVB_PAGES,
 		.pool_slots = AGX_TVB_POOL_SLOTS,
+		.discard = tvb_discard ? AGX_TVB_DISCARD : AGX_TVB_DISCARD - AGX_CONTEXT_BASE,
 		.slot = AGX_RDR_SLOT(c->id),
 		.nr_blocks = c->blocks,
 		.extra_id = (c->private + AGX_RP_EXTRA - AGX_CONTEXT_BASE) / AGX_TVB_ID_UNIT,
@@ -329,6 +338,9 @@ static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_
 	ret = c->alloc(c->alloc_ctx, AGX_TVB_POOL_SLOTS, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW,
 		       NULL) ?:
 	      c->alloc(c->alloc_ctx, AGX_TVB_CYCLE, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW, NULL);
+	if (!ret && tvb_discard)
+		ret = c->alloc(c->alloc_ctx, AGX_TVB_DISCARD, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW,
+			       NULL);
 	if (ret)
 		return ret;
 	for (i = 0; i < c->blocks; i++) {
@@ -353,7 +365,9 @@ static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_
 			return ret;
 	}
 	ops->buffer_descriptor(adev->slot_table + t->slot * 16, AGX_TVB_PAGE_ALIAS,
-			       c->blocks * AGX_TVB_BLOCK_PAGES);
+			       c->blocks * AGX_TVB_BLOCK_PAGES, 0,
+			       tvb_desc >= 2 ? c->blocks * AGX_TVB_BLOCK_PAGES : 0,
+			       tvb_desc == 1 || tvb_desc == 2);
 	return 0;
 }
 

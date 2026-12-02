@@ -182,6 +182,7 @@ struct agx_tvb_va {
 	u64 blocks;
 	u64 pages;
 	u64 pool_slots;
+	u64 discard;
 	u32 slot;
 	u32 nr_blocks;
 	u32 extra_id;
@@ -249,7 +250,7 @@ struct agx_fw_ops {
 				      const struct agx_compute_hw *hw);
 	void (*compute_support)(void *out, const struct agx_compute_pool *pool);
 	void (*tvb_page)(void *out, const struct agx_tvb_va *tvb, u64 va);
-	void (*buffer_descriptor)(void *out, u64 page_list, u32 pages);
+	void (*buffer_descriptor)(void *out, u64 page_list, u32 pages, u32 head, u32 tail, bool valid);
 };
 
 struct agx_fw {

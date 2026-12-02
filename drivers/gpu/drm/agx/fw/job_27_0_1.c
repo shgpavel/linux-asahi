@@ -978,7 +978,7 @@ void fw27_tvb_page(void *out, const struct agx_tvb_va *t, u64 va)
 		fw27_put64(out, 0x64, t->counter);
 		fw27_put32(out, 0x7c, FW27_TVB_MAX_BLOCKS * FW27_TVB_BLOCK_PAGES);
 		fw27_put32(out, 0x80, FW27_TVB_BUDGET * FW27_TVB_BLOCK_PAGES);
-		fw27_put32(out, 0x84, 0x248000);
+		fw27_put64(out, 0x84, t->discard);
 	} else if (va == t->control) {
 		fw27_put32(out, 0x00, blocks);
 		fw27_put32(out, 0x04, blocks);
@@ -1005,8 +1005,10 @@ void fw27_tvb_page(void *out, const struct agx_tvb_va *t, u64 va)
 	}
 }
 
-void fw27_buffer_descriptor(void *out, u64 page_list, u32 pages)
+void fw27_buffer_descriptor(void *out, u64 page_list, u32 pages, u32 head, u32 tail, bool valid)
 {
-	fw27_put32(out, 0, (u32)(page_list >> 4) & ~7u);
+	fw27_put32(out, 0, ((u32)(page_list >> 4) & ~7u) | valid);
 	fw27_put32(out, 4, pages);
+	fw27_put32(out, 8, head);
+	fw27_put32(out, 12, tail);
 }
