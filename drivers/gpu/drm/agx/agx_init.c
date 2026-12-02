@@ -36,6 +36,10 @@ static bool mac_init;
 module_param(mac_init, bool, 0444);
 MODULE_PARM_DESC(mac_init, "experiment: overwrite the init data words that differ from macOS's (hypervisor dump) with macOS's values");
 
+static unsigned int fw_trace;
+module_param(fw_trace, uint, 0444);
+MODULE_PARM_DESC(fw_trace, "firmware KTrace mask, the first word of status A, which 27.0.1 copies at boot (0 default, off)");
+
 #define AGX_H			0xfffffc2000000000ULL
 #define AGX_H_ROOT_INDEX	((AGX_H >> 36) & 63)
 #define AGX_RO_ARENA		(AGX_H + 0x01000000)
@@ -298,7 +302,7 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &adev->rx_state[AGX_RX_STATS], &va->stats_state) ?:
 	      agx_place(adev, AGX_ARENA_RW, AGX_EVENT_RING_SIZE, &adev->event_ring, &va->event_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0x2c000, &unused, &va->log_ring) ?:
-	      agx_place(adev, AGX_ARENA_RW, 0xc000, &unused, &va->trace_ring) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_TRACE_RING_SIZE, &adev->trace_ring, &va->trace_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0x8000, &unused, &va->stats_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0x7c000, &unused, &va->channel15) ?:
 	      agx_place(adev, AGX_ARENA_PRIV, s->main, &mem.main, &va->main) ?:
@@ -375,6 +379,12 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 			n++;
 		}
 		dev_info(adev->dev, "init data: %u words set to macOS's values\n", n);
+	}
+	if (fw_trace) {
+		*(__le32 *)mem.status_a = cpu_to_le32(fw_trace);
+		adev->trace_hist = devm_kcalloc(adev->dev, AGX_TRACE_HIST, AGX_TRACE_ENTRY,
+						GFP_KERNEL);
+		dev_info(adev->dev, "firmware KTrace mask %#x\n", fw_trace);
 	}
 	adev->status_a = mem.status_a;
 	adev->status_b = mem.status_b;

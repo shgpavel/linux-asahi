@@ -66,6 +66,10 @@ enum agx_rx {
 #define AGX_TIMESTAMP_BASE	0xfffffc2300000000ULL
 #define AGX_TIMESTAMP_SIZE	0x4000000ULL
 #define AGX_EVENT_ENTRIES	256
+#define AGX_TRACE_RING_SIZE	0xc000
+#define AGX_TRACE_ENTRIES	512
+#define AGX_TRACE_ENTRY		0x48
+#define AGX_TRACE_HIST		128
 
 enum agx_arena {
 	AGX_ARENA_RO,
@@ -104,6 +108,10 @@ struct agx_device {
 	void *slot_table;
 	void *rx_state[AGX_NR_RX];
 	void *event_ring;
+	void *trace_ring;
+	void *trace_hist;
+	u32 trace_kept;
+	u32 partial_renders;
 	bool opening_event;
 	void *timestamps;
 	u64 timestamps_va;
