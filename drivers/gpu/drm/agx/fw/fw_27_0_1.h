@@ -1061,6 +1061,6 @@ void fw27_compute_microsequence(void *out, const struct agx_compute *job,
 				const struct agx_compute_hw *hw);
 void fw27_compute_support(void *out, const struct agx_compute_pool *pool);
 void fw27_tvb_page(void *out, const struct agx_tvb_va *tvb, u64 va);
-void fw27_buffer_descriptor(void *out, u64 page_list, u32 pages);
+void fw27_buffer_descriptor(void *out, u64 page_list, u32 pages, u32 head, u32 tail, bool valid);
 
 #endif
