@@ -127,16 +127,54 @@ static bool agx_drain_events(struct agx_device *adev)
 	return ok;
 }
 
+static u32 agx_rd32(const void *p)
+{
+	return le32_to_cpu(READ_ONCE(*(const __le32 *)p));
+}
+
+static u64 agx_rd64(const void *p)
+{
+	return le64_to_cpu(READ_ONCE(*(const __le64 *)p));
+}
+
+static bool agx_trace_partial(const void *e)
+{
+	return agx_rd32(e) == 5 && (agx_rd32(e + 0x2c) & 0xffff) == 4 && !agx_rd64(e + 0x30) &&
+	       agx_rd64(e + 0x14);
+}
+
+static void agx_scan_trace(struct agx_device *adev, u32 read, u32 write)
+{
+	if (read >= AGX_TRACE_ENTRIES || write >= AGX_TRACE_ENTRIES)
+		return;
+	for (; read != write; read = (read + 1) % AGX_TRACE_ENTRIES) {
+		const void *e = adev->trace_ring + read * AGX_TRACE_ENTRY;
+		u32 id = agx_rd32(e + 0x2c) & 0xffff;
+
+		if (adev->trace_hist && id != 0x105 && id != 0x106)
+			memcpy(adev->trace_hist + (adev->trace_kept++ % AGX_TRACE_HIST) * AGX_TRACE_ENTRY,
+			       e, AGX_TRACE_ENTRY);
+		if (!agx_trace_partial(e))
+			continue;
+		if (adev->partial_renders++ < 8)
+			dev_info(adev->dev, "firmware partial render, queue %#llx\n", agx_rd64(e + 0x24));
+	}
+}
+
 static void agx_drain_rx(struct agx_device *adev)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
 	unsigned int i;
 
 	for (i = AGX_RX_EVENT + 1; i < AGX_NR_RX; i++) {
+		u32 read = ops->rx_read(adev->rx_state[i]);
 		u32 write = ops->rx_write(adev->rx_state[i]);
 
-		if (ops->rx_read(adev->rx_state[i]) != write)
-			ops->rx_consume(adev->rx_state[i], write);
+		if (read == write)
+			continue;
+		if (i == AGX_RX_TRACE)
+			agx_scan_trace(adev, read, write);
+		ops->rx_consume(adev->rx_state[i], write);
 	}
 }
 

@@ -146,6 +146,10 @@ static unsigned int tvb_blocks = AGX_TVB_BLOCKS;
 module_param(tvb_blocks, uint, 0444);
 MODULE_PARM_DESC(tvb_blocks, "initial tiler blocks of 128 KiB per GPU context (11 to 352, default 11)");
 
+static bool sync_grow;
+module_param(sync_grow, bool, 0444);
+MODULE_PARM_DESC(sync_grow, "experiment: set the fragment Work's synchronous-growth flag (+0xb80), which the firmware reads when the 3D stage of a render that overflowed the tiler pool finishes");
+
 static const u64 agx_rdr_view_prot[] = {
 	[AGX_RDR_VIEW_RW] = AGX_PROT_GPU_SHARED_RW,
 	[AGX_RDR_VIEW_RO] = AGX_PROT_GPU_SHARED_RO,
@@ -179,6 +183,11 @@ static const enum agx_stage agx_rdr_stages[2] = { AGX_STAGE_TA, AGX_STAGE_FRAGME
 static u32 agx_rd32(const void *p)
 {
 	return le32_to_cpu(READ_ONCE(*(const __le32 *)p));
+}
+
+static u64 agx_rd64(const void *p)
+{
+	return le64_to_cpu(READ_ONCE(*(const __le64 *)p));
 }
 
 static void agx_wr32(void *p, u32 v)
@@ -612,6 +621,7 @@ static void agx_render_job(struct agx_render *j, const struct drm_asahi_cmd_rend
 	j->fragment_identity = AGX_RDR_FRAGMENT_IDENTITY;
 	j->fragment_work_stamp = AGX_RDR_FRAGMENT_WORK_STAMP;
 	j->request_growth = true;
+	j->sync_grow = sync_grow;
 }
 
 static void agx_render_hw(struct agx_device *adev, const struct agx_rargs *a,
@@ -905,6 +915,26 @@ static void agx_render_events(struct agx_device *adev)
 	}
 }
 
+static void agx_render_trace(struct agx_device *adev)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	u32 kept = adev->trace_kept, i;
+
+	dev_info(adev->dev, "trace ring write %u, kept %u, partial renders %u\n",
+		 ops->rx_write(adev->rx_state[AGX_RX_TRACE]), kept, adev->partial_renders);
+	if (!adev->trace_hist)
+		return;
+	for (i = kept > AGX_TRACE_HIST ? kept - AGX_TRACE_HIST : 0; i < kept; i++) {
+		const void *e = adev->trace_hist + (i % AGX_TRACE_HIST) * AGX_TRACE_ENTRY;
+
+		dev_info(adev->dev,
+			 "trace %u: ts %#llx id %#x core %u a1 %#x a2 %#llx a3 %#llx a4 %#llx a5 %#llx\n",
+			 i, agx_rd64(e + 4), agx_rd32(e + 0x2c) & 0xffff, agx_rd32(e + 0x2c) >> 24,
+			 agx_rd32(e + 0x30), agx_rd64(e + 0xc), agx_rd64(e + 0x14), agx_rd64(e + 0x1c),
+			 agx_rd64(e + 0x24));
+	}
+}
+
 void agx_render_report(struct agx_device *adev, const struct agx_rargs *a,
 		       const struct agx_rticket *t, const struct agx_rstate *st, const char *what)
 {
@@ -942,7 +972,12 @@ void agx_render_report(struct agx_device *adev, const struct agx_rargs *a,
 			       f->low + AGX_TVB_SCENE_LIST, 0x40, false);
 		print_hex_dump(KERN_INFO, "agx tvb blocks: ", DUMP_PREFIX_OFFSET, 16, 4, f->high,
 			       0x60, false);
+		print_hex_dump(KERN_INFO, "agx ta work fw: ", DUMP_PREFIX_OFFSET, 16, 4,
+			       t->work->work + AGX_RW_TA + 0x780, 0x1c0, false);
+		print_hex_dump(KERN_INFO, "agx fragment work fw: ", DUMP_PREFIX_OFFSET, 16, 4,
+			       t->work->work + AGX_RW_FRAGMENT + 0xa50, 0x270, false);
 		agx_render_events(adev);
+		agx_render_trace(adev);
 		agx_render_fw_state(adev, c->tvb.slot);
 	}
 }
