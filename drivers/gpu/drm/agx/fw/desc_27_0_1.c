@@ -77,6 +77,7 @@ static const struct agx_fw_ops fw27_ops = {
 	.control_kick = fw27_control_kick,
 	.opening_flist = fw27_opening_flist,
 	.opening_control = fw27_opening_control,
+	.context_state = fw27_context_state,
 	.destroy_context = fw27_destroy_context,
 	.grow_reply = fw27_grow_reply,
 	.queue = fw27_queue,

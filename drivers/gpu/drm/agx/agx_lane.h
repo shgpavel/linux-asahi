@@ -33,6 +33,7 @@ struct agx_lane {
 	void *queue;
 	void *pointers;
 	void *ring;
+	void *stats;
 	u64 queue_va;
 	u64 pointers_va;
 	u64 ring_va;
@@ -93,6 +94,9 @@ struct agx_cdm_state {
 int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event);
 int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event, bool compute,
 		   const struct agx_lane *owner, u32 stamp);
+void agx_lane_retire(struct agx_device *adev, const struct agx_lane *l);
+int agx_lane_destroy_context(struct agx_device *adev, const struct agx_lane *l, u32 *target);
+void agx_work_retire(struct agx_device *adev, const struct agx_work *w);
 int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc alloc, void *ctx,
 		  u64 client_va);
 int agx_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_alloc alloc,
