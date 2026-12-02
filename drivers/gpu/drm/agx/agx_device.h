@@ -70,6 +70,7 @@ enum agx_rx {
 #define AGX_TRACE_ENTRIES	512
 #define AGX_TRACE_ENTRY		0x48
 #define AGX_TRACE_HIST		128
+#define AGX_GROW_QUEUE		8
 
 enum agx_arena {
 	AGX_ARENA_RO,
@@ -106,6 +107,7 @@ struct agx_device {
 	struct agx_rdr *rdr;
 	struct agx_rfw *rfw[64];
 	void *slot_table;
+	u64 subpipe_state[4];
 	void *rx_state[AGX_NR_RX];
 	void *event_ring;
 	void *trace_ring;
@@ -122,6 +124,7 @@ struct agx_device {
 	struct mutex arena_lock;
 	struct mutex cdm_lock;
 	struct mutex render_lock;
+	struct mutex control_lock;
 	u32 render_epochs[2];
 	u32 render_count;
 	u32 nr_rworks;
@@ -137,6 +140,11 @@ struct agx_device {
 	struct delayed_work done_work;
 	struct workqueue_struct *done_wq;
 	struct workqueue_struct *submit_wq;
+	struct workqueue_struct *grow_wq;
+	struct work_struct grow_work;
+	struct agx_grow_req grows[AGX_GROW_QUEUE];
+	u32 grow_head;
+	u32 grow_tail;
 	bool registered;
 	struct dentry *debugfs;
 	struct delayed_work boot_work;
@@ -151,6 +159,7 @@ extern const char * const agx_stop_names[AGX_NR_STOPS];
 int agx_boot(struct agx_device *adev, enum agx_stop stop);
 int agx_init(struct agx_device *adev);
 int agx_control(struct agx_device *adev);
+int agx_control_post(struct agx_device *adev, const void *msg);
 int agx_flist(struct agx_device *adev);
 int agx_barrier(struct agx_device *adev);
 int agx_compute(struct agx_device *adev);

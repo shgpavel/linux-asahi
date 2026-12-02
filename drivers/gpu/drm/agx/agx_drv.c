@@ -100,7 +100,7 @@ static int agx_probe(struct platform_device *pdev)
 		return PTR_ERR(adev);
 	adev->dev = dev;
 	ret = devm_mutex_init(dev, &adev->arena_lock) ?: devm_mutex_init(dev, &adev->cdm_lock) ?:
-	      devm_mutex_init(dev, &adev->render_lock);
+	      devm_mutex_init(dev, &adev->render_lock) ?: devm_mutex_init(dev, &adev->control_lock);
 	if (ret)
 		return ret;
 	platform_set_drvdata(pdev, adev);

@@ -213,3 +213,17 @@ u32 fw27_event_kind(const void *event)
 
 	return le32_to_cpu(*k);
 }
+
+bool fw27_grow_request(const void *event, struct agx_grow_req *r)
+{
+	const struct fw27_event *e = event;
+
+	if (le32_to_cpu(e->kind) != FW27_EVENT_GROW)
+		return false;
+	r->context = le32_to_cpu(e->arg[0]);
+	r->slot = le32_to_cpu(e->arg[1]);
+	r->counter = le32_to_cpu(e->arg[2]);
+	r->subpipe = le32_to_cpu(e->arg[3]);
+	r->halt = le64_to_cpu(e->halt_count);
+	return true;
+}

@@ -390,3 +390,17 @@ void fw27_destroy_context(void *out, u64 context, const u8 state[AGX_NR_CONTEXT_
 	memcpy(c->destroy_state, state, AGX_NR_CONTEXT_STATE);
 	c->destroy_context = cpu_to_le64(context);
 }
+
+void fw27_grow_reply(void *out, const struct agx_grow_req *r, bool grown)
+{
+	struct fw27_control *c = out;
+
+	memset(c, 0, sizeof(*c));
+	c->opcode = cpu_to_le32(FW27_CTRL_GROW);
+	c->grow_ok = cpu_to_le32(grown);
+	c->grow_slot = cpu_to_le32(r->slot);
+	c->grow_context = cpu_to_le32(r->context);
+	c->grow_counter = cpu_to_le32(r->counter);
+	c->grow_subpipe = cpu_to_le32(r->subpipe);
+	c->grow_halt = cpu_to_le64(r->halt);
+}

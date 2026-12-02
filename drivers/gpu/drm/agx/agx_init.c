@@ -324,6 +324,7 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 		ret = agx_place(adev, AGX_ARENA_PRIV, AGX_STATS_SIZE, &stats[i], &va->stats[i]);
 		if (ret)
 			return ret;
+		adev->subpipe_state[i] = va->stats[i];
 	}
 	for (i = 0; i < AGX_NR_WORK_CHANNELS; i++) {
 		ret = agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &adev->work_ring[i],
@@ -644,6 +645,31 @@ int agx_control(struct agx_device *adev)
 	dev_info(dev, "firmware retired the opening controls in %lld ms\n",
 		 ktime_ms_delta(ktime_get(), start));
 	return 0;
+}
+
+int agx_control_post(struct agx_device *adev, const void *msg)
+{
+	const struct agx_fw_sizes *sz = adev->fw->sizes;
+	u32 entries = sz->control_ring / sz->control_msg;
+	u32 read, done, tail, next;
+	int ret;
+
+	mutex_lock(&adev->control_lock);
+	agx_control_cursors(adev, &read, &done, &tail);
+	next = (tail + 1) % entries;
+	if (tail >= entries || read >= entries || done >= entries || next == read || next == done) {
+		dev_err(adev->dev, "control ring cursors %u/%u/%u leave no room\n", read, done, tail);
+		ret = -EBUSY;
+		goto out;
+	}
+	memcpy(adev->control_ring + tail * sz->control_msg, msg, sz->control_msg);
+	wmb();
+	writel(next, adev->sgx + AGX_CURSOR_TAIL_MMIO + AGX_CURSOR_CONTROL_TAIL);
+	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL, adev->fw->ops->control_kick(),
+				       NULL, false);
+out:
+	mutex_unlock(&adev->control_lock);
+	return ret;
 }
 
 static void agx_fragment_cursors(struct agx_device *adev, u32 *read, u32 *done, u32 *tail)
