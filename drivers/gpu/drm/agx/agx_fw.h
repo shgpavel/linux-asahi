@@ -229,6 +229,7 @@ struct agx_fw_ops {
 
 	void (*opening_flist)(void *out, const struct agx_flist_va *va);
 	void (*opening_control)(void *out, const struct agx_flist_va *va);
+	bool (*context_state)(const void *context, u8 state[AGX_NR_CONTEXT_STATE]);
 	void (*destroy_context)(void *out, u64 context, const u8 state[AGX_NR_CONTEXT_STATE]);
 	void (*grow_reply)(void *out, const struct agx_grow_req *r, bool grown);
 

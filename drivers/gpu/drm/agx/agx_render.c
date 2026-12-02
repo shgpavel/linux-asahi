@@ -515,7 +515,7 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 			c->reserve_wanted(c->alloc_ctx);
 	}
 	adev->fw->ops->grow_reply(msg, r, now > old);
-	ret = agx_control_post(adev, msg);
+	ret = agx_control_post(adev, msg, NULL);
 	mutex_unlock(&adev->render_lock);
 	if (!matched)
 		dev_warn(adev->dev, "tiler growth request for context %u slot %u matches no pool\n",
@@ -526,9 +526,29 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 	return ret;
 }
 
+struct agx_rwork_store {
+	struct list_head node;
+	struct agx_rwork work[AGX_RENDER_WORKS];
+};
+
+void agx_rlanes_retire(struct agx_device *adev, struct agx_rlanes *l)
+{
+	struct agx_rwork_store *s = kmalloc(sizeof(*s), GFP_KERNEL);
+
+	agx_lane_retire(adev, &l->ta);
+	agx_lane_retire(adev, &l->fragment);
+	if (!s)
+		return;
+	memcpy(s->work, l->work, sizeof(s->work));
+	mutex_lock(&adev->arena_lock);
+	list_add(&s->node, &adev->free_rworks);
+	mutex_unlock(&adev->arena_lock);
+}
+
 int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,
 		    u32 uuid_ta, u32 uuid_fragment)
 {
+	struct agx_rwork_store *reuse;
 	int view = agx_rdr_view(adev, "render_alias", render_alias);
 	u64 window = c->private + AGX_RP_LANES + (u64)index * AGX_RP_LANES_STRIDE;
 	unsigned int i, first;
@@ -553,33 +573,48 @@ int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rc
 		return ret;
 
 	mutex_lock(&adev->arena_lock);
-	first = adev->nr_rworks;
-	if (first + AGX_RENDER_WORKS > AGX_RDR_WORKS_MAX)
-		ret = -ENOSPC;
-	else
-		adev->nr_rworks += AGX_RENDER_WORKS;
+	reuse = list_first_entry_or_null(&adev->free_rworks, struct agx_rwork_store, node);
+	if (reuse) {
+		list_del(&reuse->node);
+		first = 0;
+	} else {
+		first = adev->nr_rworks;
+		if (first + AGX_RENDER_WORKS > AGX_RDR_WORKS_MAX)
+			ret = -ENOSPC;
+		else
+			adev->nr_rworks += AGX_RENDER_WORKS;
+	}
 	mutex_unlock(&adev->arena_lock);
 	for (i = 0; !ret && i < AGX_RENDER_WORKS; i++) {
 		struct agx_rwork *w = &l->work[i];
 		int s;
-		u64 pa;
 
-		w->va = AGX_RDR_WORK + (u64)(first + i) * AGX_RDR_WORK_STRIDE;
-		w->alias = AGX_RDR_ALIAS + (u64)(first + i) * AGX_RDR_ALIAS_STRIDE;
-		ret = agx_alloc_at(adev, &adev->fw_space, w->va, AGX_RW_PRIVATE,
-				   AGX_PROT_FW_PRIV_RW, &w->work, &pa) ?:
-		      agx_alloc_at(adev, &adev->fw_space, w->va + AGX_RW_PRIVATE, AGX_RW_SHARED,
-				   AGX_PROT_FW_SHARED_RW, &w->shared, NULL);
+		if (reuse) {
+			*w = reuse->work[i];
+			w->used = false;
+			memset(w->work, 0, AGX_RW_PRIVATE);
+			memset(w->shared, 0, AGX_RW_SHARED);
+		} else {
+			w->va = AGX_RDR_WORK + (u64)(first + i) * AGX_RDR_WORK_STRIDE;
+			w->alias = AGX_RDR_ALIAS + (u64)(first + i) * AGX_RDR_ALIAS_STRIDE;
+			ret = agx_alloc_at(adev, &adev->fw_space, w->va, AGX_RW_PRIVATE,
+					   AGX_PROT_FW_PRIV_RW, &w->work, &w->pa) ?:
+			      agx_alloc_at(adev, &adev->fw_space, w->va + AGX_RW_PRIVATE,
+					   AGX_RW_SHARED, AGX_PROT_FW_SHARED_RW, &w->shared, NULL);
+		}
 		for (s = 0; !ret && s < 2; s++) {
-			u64 alias = w->alias + s * AGX_UAT_PAGE, page = pa + s * AGX_RW_FRAGMENT_PAGE;
+			u64 alias = w->alias + s * AGX_UAT_PAGE;
+			u64 page = w->pa + s * AGX_RW_FRAGMENT_PAGE;
 
-			ret = agx_space_map(&adev->ctx_low, alias, page, AGX_UAT_PAGE,
-					    AGX_PROT_GPU_SHARED_RW);
+			if (!reuse)
+				ret = agx_space_map(&adev->ctx_low, alias, page, AGX_UAT_PAGE,
+						    AGX_PROT_GPU_SHARED_RW);
 			if (!ret && view != AGX_RDR_VIEW_NONE)
 				ret = agx_space_map(c->space, alias, page, AGX_UAT_PAGE,
 						    agx_rdr_view_prot[view]);
 		}
 	}
+	kfree(reuse);
 	if (!ret)
 		agx_rdr_flush(c->context);
 	return ret;

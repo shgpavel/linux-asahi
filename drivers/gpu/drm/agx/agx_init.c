@@ -647,7 +647,7 @@ int agx_control(struct agx_device *adev)
 	return 0;
 }
 
-int agx_control_post(struct agx_device *adev, const void *msg)
+int agx_control_post(struct agx_device *adev, const void *msg, u32 *target)
 {
 	const struct agx_fw_sizes *sz = adev->fw->sizes;
 	u32 entries = sz->control_ring / sz->control_msg;
@@ -665,11 +665,38 @@ int agx_control_post(struct agx_device *adev, const void *msg)
 	memcpy(adev->control_ring + tail * sz->control_msg, msg, sz->control_msg);
 	wmb();
 	writel(next, adev->sgx + AGX_CURSOR_TAIL_MMIO + AGX_CURSOR_CONTROL_TAIL);
+	if (target)
+		*target = next;
 	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL, adev->fw->ops->control_kick(),
 				       NULL, false);
 out:
 	mutex_unlock(&adev->control_lock);
 	return ret;
+}
+
+static bool agx_control_reached(u32 cursor, u32 target, u32 entries)
+{
+	return cursor < entries && (cursor + entries - target) % entries < entries / 2;
+}
+
+int agx_control_wait(struct agx_device *adev, u32 target, unsigned int ms)
+{
+	const struct agx_fw_sizes *sz = adev->fw->sizes;
+	u32 entries = sz->control_ring / sz->control_msg, read, done, tail;
+	ktime_t start = ktime_get();
+
+	for (;;) {
+		agx_control_cursors(adev, &read, &done, &tail);
+		if (agx_control_reached(read, target, entries) &&
+		    agx_control_reached(done, target, entries))
+			return 0;
+		if (READ_ONCE(adev->crashed) || ktime_ms_delta(ktime_get(), start) > ms) {
+			dev_err(adev->dev, "control ring cursors %u/%u/%u never reached %u\n", read,
+				done, tail, target);
+			return -ETIMEDOUT;
+		}
+		usleep_range(200, 500);
+	}
 }
 
 static void agx_fragment_cursors(struct agx_device *adev, u32 *read, u32 *done, u32 *tail)

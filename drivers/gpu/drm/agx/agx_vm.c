@@ -217,6 +217,11 @@ static void agx_vm_free(struct agx_vm *vm)
 	}
 	if (vm->pool_id)
 		agx_pool_id_put(vm->adev, vm->pool_id);
+	if (vm->slot >= AGX_VM_FIRST_SLOT) {
+		mutex_lock(&vm->adev->arena_lock);
+		clear_bit(vm->slot, &vm->adev->vm_slots);
+		mutex_unlock(&vm->adev->arena_lock);
+	}
 	agx_uat_destroy(&vm->uat);
 	mutex_destroy(&vm->lock);
 	kfree(vm);

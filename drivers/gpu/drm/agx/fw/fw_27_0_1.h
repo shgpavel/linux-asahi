@@ -519,6 +519,7 @@ static_assert(sizeof(struct fw27_queue_pointers) == 0x60);
 struct fw27_queue_context {
 	union {
 		AT(0x00, __le16 slot);
+		AT(0x04, u8 unk_4);
 		AT(0x05, u8 unk_5);
 		AT(0x26, u8 unk_26);
 		AT(0x33, u8 unk_33);
@@ -1037,6 +1038,7 @@ int fw27_graph(const struct agx_board *board, const struct agx_graph_va *va, u32
 void fw27_map_notify(void *status_b, u64 state, u64 ring);
 void fw27_opening_flist(void *out, const struct agx_flist_va *va);
 void fw27_opening_control(void *out, const struct agx_flist_va *va);
+bool fw27_context_state(const void *context, u8 state[AGX_NR_CONTEXT_STATE]);
 void fw27_destroy_context(void *out, u64 context, const u8 state[AGX_NR_CONTEXT_STATE]);
 void fw27_grow_reply(void *out, const struct agx_grow_req *r, bool grown);
 

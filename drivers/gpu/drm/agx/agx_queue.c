@@ -23,6 +23,7 @@
 
 #define AGX_QUEUE_TIMEOUT_MS	10000
 #define AGX_POLL_MS		50
+#define AGX_DESTROY_TIMEOUT_MS	1000
 #define AGX_MAX_COMMANDS	64
 #define AGX_EVENT_DONE		1
 #define AGX_EVENT_OPENING	13
@@ -98,6 +99,23 @@ static int agx_rx_show(struct seq_file *m, void *unused)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(agx_rx);
+
+static int agx_objects_show(struct seq_file *m, void *unused)
+{
+	struct agx_device *adev = m->private;
+
+	mutex_lock(&adev->arena_lock);
+	seq_printf(m, "works %u, render works %u\n", adev->nr_works, adev->nr_rworks);
+	seq_printf(m, "free lanes %zu, works %zu, render work pairs %zu\n",
+		   list_count_nodes(&adev->free_lanes), list_count_nodes(&adev->free_works),
+		   list_count_nodes(&adev->free_rworks));
+	seq_printf(m, "vm slots %#lx, pool ids %#lx\n", adev->vm_slots, adev->pool_ids);
+	seq_printf(m, "contexts destroyed %d, never bound %d\n", atomic_read(&adev->contexts_destroyed),
+		   atomic_read(&adev->contexts_unbound));
+	mutex_unlock(&adev->arena_lock);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(agx_objects);
 
 static bool agx_drain_events(struct agx_device *adev)
 {
@@ -409,6 +427,27 @@ err:
 	return ERR_PTR(ret);
 }
 
+static bool agx_queue_destroy_contexts(struct agx_device *adev, struct agx_queue *q)
+{
+	const struct agx_lane *owners[2] = { &q->lane, q->rlanes ? &q->rlanes->ta : NULL };
+	bool posted = false;
+	unsigned int i;
+	u32 target = 0;
+	int ret;
+
+	if (READ_ONCE(adev->crashed) || READ_ONCE(adev->wedged))
+		return false;
+	for (i = 0; i < ARRAY_SIZE(owners); i++) {
+		if (!owners[i])
+			continue;
+		ret = agx_lane_destroy_context(adev, owners[i], &target);
+		if (ret < 0)
+			return false;
+		posted |= ret > 0;
+	}
+	return !posted || !agx_control_wait(adev, target, AGX_DESTROY_TIMEOUT_MS);
+}
+
 static void agx_queue_release(struct kref *ref)
 {
 	struct agx_queue *q = container_of(ref, struct agx_queue, ref);
@@ -420,6 +459,18 @@ static void agx_queue_release(struct kref *ref)
 		dma_fence_put(q->last);
 	}
 	drm_sched_fini(&q->sched);
+	if (agx_queue_destroy_contexts(adev, q)) {
+		unsigned int i;
+
+		agx_lane_retire(adev, &q->lane);
+		for (i = 0; i < AGX_QUEUE_WORKS; i++)
+			agx_work_retire(adev, &q->work[i]);
+		if (q->rlanes)
+			agx_rlanes_retire(adev, q->rlanes);
+	} else {
+		dev_warn(adev->dev, "queue %u's firmware contexts were not destroyed; its storage stays unused\n",
+			 q->event);
+	}
 	mutex_lock(&adev->arena_lock);
 	clear_bit(q->event, &adev->queue_events);
 	mutex_unlock(&adev->arena_lock);
@@ -788,5 +839,6 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	set_bit(AGX_FIRST_POOL_ID, &adev->pool_ids);
 	adev->debugfs = debugfs_create_dir("agx", NULL);
 	debugfs_create_file("rx", 0400, adev->debugfs, adev, &agx_rx_fops);
+	debugfs_create_file("objects", 0400, adev->debugfs, adev, &agx_objects_fops);
 	return 0;
 }

@@ -42,6 +42,7 @@ struct agx_rctx {
 struct agx_rwork {
 	void *work;
 	void *shared;
+	u64 pa;
 	u64 va;
 	u64 alias;
 	bool used;
@@ -93,6 +94,7 @@ void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c);
 int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r);
 int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,
 		    u32 uuid_ta, u32 uuid_fragment);
+void agx_rlanes_retire(struct agx_device *adev, struct agx_rlanes *l);
 int agx_render_validate(const struct drm_asahi_cmd_render *cmd, u64 *scratch);
 int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratch);
 int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struct agx_rticket *t);

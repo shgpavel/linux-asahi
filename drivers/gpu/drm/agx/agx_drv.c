@@ -103,6 +103,9 @@ static int agx_probe(struct platform_device *pdev)
 	      devm_mutex_init(dev, &adev->render_lock) ?: devm_mutex_init(dev, &adev->control_lock);
 	if (ret)
 		return ret;
+	INIT_LIST_HEAD(&adev->free_lanes);
+	INIT_LIST_HEAD(&adev->free_works);
+	INIT_LIST_HEAD(&adev->free_rworks);
 	platform_set_drvdata(pdev, adev);
 
 	asc = platform_get_resource_byname(pdev, IORESOURCE_MEM, "asc");

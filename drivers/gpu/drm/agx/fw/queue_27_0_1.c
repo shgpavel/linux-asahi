@@ -89,6 +89,20 @@ void fw27_queue_context(void *out)
 	c->unk_33 = 0xff;
 }
 
+bool fw27_context_state(const void *context, u8 state[AGX_NR_CONTEXT_STATE])
+{
+	const struct fw27_queue_context *c = context;
+	u16 slot = le16_to_cpu(READ_ONCE(c->slot));
+
+	if (slot == U16_MAX)
+		return false;
+	state[0] = READ_ONCE(c->unk_26);
+	state[1] = slot & 0xff;
+	state[2] = slot >> 8;
+	state[3] = READ_ONCE(c->unk_4);
+	return true;
+}
+
 void fw27_queue_jobs(void *out, u64 self)
 {
 	struct fw27_queue_jobs *j = out;
