@@ -120,6 +120,25 @@ void agx_pool_id_put(struct agx_device *adev, u32 id)
 	mutex_unlock(&adev->arena_lock);
 }
 
+static void agx_vm_topup(struct work_struct *work)
+{
+	struct agx_vm *vm = container_of(work, struct agx_vm, topup);
+
+	mutex_lock(&vm->lock);
+	if (vm->rctx)
+		agx_rctx_reserve(vm->adev, vm->rctx);
+	mutex_unlock(&vm->lock);
+	agx_vm_put(vm);
+}
+
+static void agx_vm_reserve_wanted(void *ctx)
+{
+	struct agx_vm *vm = ctx;
+
+	if (kref_get_unless_zero(&vm->ref) && !queue_work(system_unbound_wq, &vm->topup))
+		agx_vm_put(vm);
+}
+
 int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out)
 {
 	struct agx_rctx *c;
@@ -141,13 +160,14 @@ int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out)
 		kfree(c);
 		return id;
 	}
-	ret = agx_rctx_init(vm->adev, c, &vm->low, agx_vm_alloc, vm, vm->kernel_start, vm->slot,
-			    id);
+	ret = agx_rctx_init(vm->adev, c, &vm->low, agx_vm_alloc, vm, vm->kernel_start,
+			    min(vm->kernel_end, AGX_CONTEXT_BASE + AGX_RENDER_SPAN), vm->slot, id);
 	if (ret) {
 		agx_pool_id_put(vm->adev, id);
 		kfree(c);
 		return ret;
 	}
+	c->reserve_wanted = agx_vm_reserve_wanted;
 	vm->rctx = c;
 	*out = c;
 	return 0;
@@ -181,6 +201,8 @@ static void agx_vm_free(struct agx_vm *vm)
 	struct agx_mapping *m, *mt;
 	struct agx_alloc *a, *at;
 
+	if (vm->rctx)
+		agx_rctx_fini(vm->adev, vm->rctx);
 	list_for_each_entry_safe(m, mt, &vm->maps, node) {
 		drm_gem_object_put(m->obj);
 		kfree(m);
@@ -190,7 +212,6 @@ static void agx_vm_free(struct agx_vm *vm)
 		kfree(a);
 	}
 	if (vm->rctx) {
-		agx_rctx_fini(vm->adev, vm->rctx);
 		agx_pool_id_put(vm->adev, vm->rctx->id);
 		kfree(vm->rctx);
 	}
@@ -221,6 +242,7 @@ struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kern
 	INIT_LIST_HEAD(&vm->allocs);
 	INIT_LIST_HEAD(&vm->maps);
 	init_waitqueue_head(&vm->idle);
+	INIT_WORK(&vm->topup, agx_vm_topup);
 	vm->adev = adev;
 	vm->kernel_start = kernel_start;
 	vm->kernel_end = kernel_end;

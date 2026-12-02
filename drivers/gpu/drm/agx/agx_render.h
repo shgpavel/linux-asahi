@@ -33,6 +33,9 @@ struct agx_rctx {
 	u32 counted;
 	u32 next_scene;
 	u32 blocks;
+	u32 backed;
+	u32 max_blocks;
+	void (*reserve_wanted)(void *ctx);
 	bool initialized;
 };
 
@@ -84,7 +87,8 @@ struct agx_rstate {
 };
 
 int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space *space,
-		  agx_client_alloc alloc, void *ctx, u64 private, u32 context, u32 id);
+		  agx_client_alloc alloc, void *ctx, u64 private, u64 end, u32 context, u32 id);
+void agx_rctx_reserve(struct agx_device *adev, struct agx_rctx *c);
 void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c);
 int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r);
 int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,

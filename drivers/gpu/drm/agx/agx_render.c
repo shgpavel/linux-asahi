@@ -150,6 +150,10 @@ static unsigned int tvb_blocks = AGX_TVB_BLOCKS;
 module_param(tvb_blocks, uint, 0444);
 MODULE_PARM_DESC(tvb_blocks, "initial tiler blocks of 128 KiB per GPU context (11 to 352, default 11)");
 
+static unsigned int tvb_max_blocks = AGX_TVB_BUDGET;
+module_param(tvb_max_blocks, uint, 0444);
+MODULE_PARM_DESC(tvb_max_blocks, "tiler blocks of 128 KiB a GPU context may grow to on the firmware's request (default 2193, the firmware's budget; at most 6579)");
+
 static bool render_records = true;
 module_param(render_records, bool, 0444);
 MODULE_PARM_DESC(render_records, "TA and 3D microsequences point at the firmware's own subpipe records (main + 0x254 + 4 and main + 0x25c + 8, as Gravity), which its tiler-overflow handling reads (default on); off: a private page per lane");
@@ -334,7 +338,10 @@ static u64 agx_rctx_block_va(const struct agx_rctx *c, unsigned int i)
 {
 	if (i < AGX_TVB_BLOCKS)
 		return AGX_TVB_BLOCK_BASE + (u64)i * AGX_TVB_BLOCK_STRIDE;
-	return c->private + AGX_RP_EXTRA + (u64)(i - AGX_TVB_BLOCKS) * AGX_TVB_BLOCK_STRIDE;
+	if (i < AGX_TVB_LOW_BLOCKS)
+		return c->private + AGX_RP_EXTRA + (u64)(i - AGX_TVB_BLOCKS) * AGX_TVB_BLOCK_STRIDE;
+	return c->private + AGX_RENDER_PRIVATE_SIZE +
+	       (u64)(i - AGX_TVB_LOW_BLOCKS) * AGX_TVB_BLOCK_STRIDE;
 }
 
 static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f, int view)
@@ -394,7 +401,7 @@ static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_
 }
 
 int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space *space,
-		  agx_client_alloc alloc, void *ctx, u64 private, u32 context, u32 id)
+		  agx_client_alloc alloc, void *ctx, u64 private, u64 end, u32 context, u32 id)
 {
 	int view = agx_rdr_view(adev, "render_pages", render_pages);
 	struct agx_rfw *f;
@@ -403,8 +410,8 @@ int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space 
 	if (view < 0)
 		return view;
 	if (id < AGX_FIRST_POOL_ID || id > AGX_LAST_POOL_ID || private & (AGX_UAT_PAGE - 1) ||
-	    private < AGX_CONTEXT_BASE ||
-	    private + AGX_RENDER_PRIVATE_SIZE > AGX_CONTEXT_BASE + AGX_RENDER_SPAN)
+	    private < AGX_CONTEXT_BASE || end < private + AGX_RENDER_PRIVATE_SIZE ||
+	    end > AGX_CONTEXT_BASE + AGX_RENDER_SPAN)
 		return -EINVAL;
 	memset(c, 0, sizeof(*c));
 	c->space = space;
@@ -413,7 +420,12 @@ int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space 
 	c->private = private;
 	c->context = context;
 	c->id = id;
-	c->blocks = clamp_t(unsigned int, tvb_blocks, AGX_TVB_BLOCKS, AGX_TVB_MAX_BLOCKS);
+	c->blocks = clamp_t(unsigned int, tvb_blocks, AGX_TVB_BLOCKS, AGX_TVB_LOW_BLOCKS);
+	c->backed = c->blocks;
+	c->max_blocks = min3(tvb_max_blocks, (u32)AGX_TVB_FW_BLOCKS,
+			     (u32)(AGX_TVB_LOW_BLOCKS + (end - private - AGX_RENDER_PRIVATE_SIZE) /
+						   AGX_TVB_BLOCK_STRIDE));
+	c->max_blocks = max(c->max_blocks, c->blocks);
 	mutex_lock(&adev->render_lock);
 	ret = agx_rfw_get(adev, id, &f) ?:
 	      agx_rctx_pool(adev, c, f) ?:
@@ -436,25 +448,40 @@ void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c)
 	mutex_unlock(&adev->render_lock);
 }
 
+void agx_rctx_reserve(struct agx_device *adev, struct agx_rctx *c)
+{
+	u32 backed, want, n;
+
+	mutex_lock(&adev->render_lock);
+	backed = c->backed;
+	want = min_t(u32, c->blocks * AGX_TVB_GROWTH, c->max_blocks);
+	mutex_unlock(&adev->render_lock);
+	for (n = backed; n < want; n++)
+		if (c->alloc(c->alloc_ctx, agx_rctx_block_va(c, n), AGX_TVB_BLOCK_SIZE,
+			     AGX_PROT_GPU_SHARED_RW, NULL))
+			break;
+	if (n == backed)
+		return;
+	agx_rdr_flush(c->context);
+	mutex_lock(&adev->render_lock);
+	c->backed = n;
+	mutex_unlock(&adev->render_lock);
+}
+
 static u32 agx_rctx_grow(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f)
 {
-	u32 old = c->blocks, want = min_t(u32, old * AGX_TVB_GROWTH, AGX_TVB_MAX_BLOCKS), n;
+	u32 old = c->blocks, n = min_t(u32, old * AGX_TVB_GROWTH, c->backed), i;
 
 	if (agx_rd32(f->low + AGX_TVB_CONTROL) != old || agx_rd32(f->low + AGX_TVB_CONTROL + 4) != old) {
 		dev_err(adev->dev, "tiler pool %u: block counts %u/%u, not %u\n", c->id,
 			agx_rd32(f->low + AGX_TVB_CONTROL), agx_rd32(f->low + AGX_TVB_CONTROL + 4), old);
 		return old;
 	}
-	for (n = old; n < want; n++)
-		if (c->alloc(c->alloc_ctx, agx_rctx_block_va(c, n), AGX_TVB_BLOCK_SIZE,
-			     AGX_PROT_GPU_SHARED_RW, NULL))
-			break;
-	if (n == old)
+	if (n <= old)
 		return old;
-	agx_rdr_flush(c->context);
-	for (want = old; want < n; want++)
-		agx_wr64(f->high + want * sizeof(u64),
-			 (agx_rctx_block_va(c, want) - AGX_CONTEXT_BASE) / AGX_TVB_ID_UNIT);
+	for (i = old; i < n; i++)
+		agx_wr64(f->high + i * sizeof(u64),
+			 (agx_rctx_block_va(c, i) - AGX_CONTEXT_BASE) / AGX_TVB_ID_UNIT);
 	wmb();
 	agx_wr64(f->low + AGX_TVB_CONTROL, (u64)n << 32 | n);
 	wmb();
@@ -465,7 +492,7 @@ static u32 agx_rctx_grow(struct agx_device *adev, struct agx_rctx *c, struct agx
 
 int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 {
-	u32 id = r->slot - AGX_RDR_SLOT(0), old = 0, now = 0;
+	u32 id = r->slot - AGX_RDR_SLOT(0), old = 0, now = 0, backed = 0, max = 0;
 	u8 msg[AGX_CONTROL_MSG_MAX];
 	struct agx_rctx *c = NULL;
 	struct agx_rfw *f;
@@ -482,6 +509,10 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 	if (matched) {
 		old = c->blocks;
 		now = agx_rctx_grow(adev, c, f);
+		backed = c->backed;
+		max = c->max_blocks;
+		if (c->reserve_wanted && backed < min_t(u32, now * AGX_TVB_GROWTH, max))
+			c->reserve_wanted(c->alloc_ctx);
 	}
 	adev->fw->ops->grow_reply(msg, r, now > old);
 	ret = agx_control_post(adev, msg);
@@ -490,8 +521,8 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 		dev_warn(adev->dev, "tiler growth request for context %u slot %u matches no pool\n",
 			 r->context, r->slot);
 	else
-		dev_info(adev->dev, "tiler pool %u: %u -> %u blocks (request %u, subpipe %u)\n",
-			 id, old, now, r->counter, r->subpipe);
+		dev_info(adev->dev, "tiler pool %u: %u -> %u blocks of %u reserved, %u at most (request %u, subpipe %u)\n",
+			 id, old, now, backed, max, r->counter, r->subpipe);
 	return ret;
 }
 
@@ -1080,7 +1111,8 @@ static int agx_rdr_setup(struct agx_device *adev)
 	if (!r)
 		return -ENOMEM;
 	ret = agx_rctx_init(adev, &r->rctx, &adev->ctx1_low, agx_rdr_client_alloc, adev,
-			    AGX_RDR_PRIVATE, AGX_RDR_CONTEXT, AGX_RDR_POOL_ID) ?:
+			    AGX_RDR_PRIVATE, AGX_RDR_PRIVATE + AGX_RENDER_PRIVATE_SIZE, AGX_RDR_CONTEXT,
+			    AGX_RDR_POOL_ID) ?:
 	      agx_rlanes_init(adev, &r->lanes, &r->rctx, 0, AGX_RDR_UUID_TA, AGX_RDR_UUID_FRAGMENT);
 	if (ret)
 		return ret;

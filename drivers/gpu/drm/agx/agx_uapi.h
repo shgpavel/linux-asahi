@@ -22,7 +22,7 @@
 #define AGX_QUEUE_EVENTS	32
 #define AGX_CLIENT_BASE		0x7200000000ULL
 #define AGX_CLIENT_STRIDE	0x40000
-#define AGX_VM_KERNEL_MIN	0x20000000ULL
+#define AGX_VM_KERNEL_MIN	0x60000000ULL
 
 struct agx_device;
 struct drm_file;
@@ -46,6 +46,7 @@ struct agx_vm {
 	u32 clients;
 	atomic_t busy;
 	wait_queue_head_t idle;
+	struct work_struct topup;
 };
 
 struct agx_queue {
