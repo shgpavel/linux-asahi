@@ -116,6 +116,7 @@ struct agx_fw_sizes {
 	u32 queue_jobs;
 	u32 channel_msg;
 	u32 control_msg;
+	u32 nr_victims;
 	u32 event_msg;
 	u32 item;
 	u32 notifier;
@@ -143,6 +144,7 @@ struct agx_queue_va {
 	u32 uuid;
 	u32 priority;
 	bool compute;
+	bool preempt;
 };
 
 struct agx_wait {
@@ -197,6 +199,19 @@ struct agx_flist_va {
 	u32 pages;
 };
 
+#define AGX_RECOVERY_RUNNING	0
+#define AGX_RECOVERY_STOPPED	1
+#define AGX_RECOVERY_RESUME	2
+#define AGX_RECOVERY_RECOVERED	3
+#define AGX_RECOVERY_TIMEOUT	2
+#define AGX_RECOVERY_FAULT	3
+
+struct agx_victim {
+	u32 slot;
+	u32 stamp;
+	bool guilty;
+};
+
 struct agx_grow_req {
 	u32 context;
 	u32 slot;
@@ -219,6 +234,14 @@ struct agx_fw_ops {
 	void (*rx_consume)(void *state, u32 read);
 	u32 (*event_kind)(const void *event);
 	bool (*grow_request)(const void *event, struct agx_grow_req *r);
+	bool (*recovery_event)(const void *event, u32 *culprit);
+	u64 (*recovery_count)(const void *status_b);
+	u32 (*recovery_state)(const void *status_b);
+	void (*recovery_set_state)(void *status_b, u32 state);
+	u32 (*recovery_reason)(const void *status_b);
+	u32 (*recovery_fault)(const void *status_b);
+	bool (*recovery_victim)(const void *status_b, u32 i, struct agx_victim *v);
+	u64 (*recovery_stop)(u64 count);
 	u32 (*notifier_pending)(const void *notifier);
 	int (*graph)(const struct agx_board *board, const struct agx_graph_va *va,
 		     u32 entropy, const struct agx_graph_mem *mem);

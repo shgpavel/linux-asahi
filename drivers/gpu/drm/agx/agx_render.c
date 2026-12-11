@@ -1114,7 +1114,7 @@ static void agx_render_events(struct agx_device *adev)
 	}
 }
 
-static void agx_render_trace(struct agx_device *adev)
+void agx_render_trace(struct agx_device *adev)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
 	u32 kept = adev->trace_kept, i;
@@ -1316,4 +1316,17 @@ int agx_render(struct agx_device *adev)
 out:
 	release_firmware(fw);
 	return ret;
+}
+
+bool agx_render_fetched(struct agx_device *adev, const struct agx_rargs *a,
+			const struct agx_rticket *t)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	int s;
+
+	for (s = 0; s < 2; s++)
+		if (agx_reached(ops->queue_read(agx_rdr_lane(a->lanes, s)->pointers), t->heads[s],
+				AGX_LANE_RING_ENTRIES))
+			return true;
+	return false;
 }

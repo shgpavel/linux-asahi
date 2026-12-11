@@ -5,9 +5,11 @@
 #include <linux/atomic.h>
 #include <linux/mutex.h>
 #include <linux/bits.h>
+#include <linux/debugfs.h>
 #include <linux/ioport.h>
 #include <linux/types.h>
 #include <linux/spinlock.h>
+#include <linux/rwsem.h>
 #include <linux/workqueue.h>
 #include <drm/drm_device.h>
 
@@ -148,10 +150,16 @@ struct agx_device {
 	struct workqueue_struct *grow_wq;
 	struct work_struct grow_work;
 	struct agx_grow_req grows[AGX_GROW_QUEUE];
+	struct work_struct recovery_work;
+	struct rw_semaphore publish_sem;
+	u32 recovery_culprit;
+	bool recovery_queued;
+	u32 recoveries;
 	u32 grow_head;
 	u32 grow_tail;
 	bool registered;
 	struct dentry *debugfs;
+	struct debugfs_blob_wrapper status_blob;
 	struct delayed_work boot_work;
 	enum agx_stop stop;
 	bool crashed;

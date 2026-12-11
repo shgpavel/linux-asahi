@@ -96,6 +96,7 @@ void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c, atomic_t *busy
 		     unsigned long idle_since);
 void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c);
 int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r);
+void agx_render_trace(struct agx_device *adev);
 int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,
 		    u32 uuid_ta, u32 uuid_fragment);
 void agx_rlanes_retire(struct agx_device *adev, struct agx_rlanes *l);
@@ -104,6 +105,8 @@ int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratc
 int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struct agx_rticket *t);
 bool agx_render_released(struct agx_device *adev, const struct agx_rargs *a,
 			 const struct agx_rticket *t, struct agx_rstate *s);
+bool agx_render_fetched(struct agx_device *adev, const struct agx_rargs *a,
+			const struct agx_rticket *t);
 void agx_render_report(struct agx_device *adev, const struct agx_rargs *a,
 		       const struct agx_rticket *t, const struct agx_rstate *s, const char *what);
 

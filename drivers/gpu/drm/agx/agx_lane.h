@@ -105,6 +105,8 @@ int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 		    struct agx_cdm_ticket *t);
 bool agx_cdm_released(struct agx_device *adev, const struct agx_cdm_args *a,
 		      const struct agx_cdm_ticket *t, struct agx_cdm_state *s);
+bool agx_cdm_fetched(struct agx_device *adev, const struct agx_cdm_args *a,
+		     const struct agx_cdm_ticket *t);
 void agx_cdm_report(struct agx_device *adev, const struct agx_cdm_args *a,
 		    const struct agx_cdm_state *s, const char *what);
 

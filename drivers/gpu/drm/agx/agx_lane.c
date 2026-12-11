@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include <linux/moduleparam.h>
 #include <linux/device.h>
 #include <linux/io.h>
 #include <linux/mutex.h>
@@ -67,6 +68,10 @@ static bool agx_stamp_reached(u32 stamp, u32 target)
 {
 	return (s32)(stamp - target) >= 0;
 }
+
+static bool compute_preempt;
+module_param(compute_preempt, bool, 0644);
+MODULE_PARM_DESC(compute_preempt, "mark compute queues preemptible, which arms the firmware's context-switch watchdog (default off)");
 
 struct agx_lane_store {
 	struct list_head node;
@@ -150,6 +155,7 @@ int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 ev
 		.uuid = uuid,
 		.priority = AGX_LANE_PRIORITY,
 		.compute = compute,
+		.preempt = !compute || compute_preempt,
 	};
 	u64 shared;
 	int ret;
@@ -412,6 +418,13 @@ bool agx_cdm_released(struct agx_device *adev, const struct agx_cdm_args *a,
 	       agx_reached(s->read, t->head, AGX_LANE_RING_ENTRIES) &&
 	       agx_reached(s->channel_read, t->epoch, AGX_CHANNEL_ENTRIES) &&
 	       agx_reached(s->channel_done, t->epoch, AGX_CHANNEL_ENTRIES);
+}
+
+bool agx_cdm_fetched(struct agx_device *adev, const struct agx_cdm_args *a,
+		     const struct agx_cdm_ticket *t)
+{
+	return agx_reached(adev->fw->ops->queue_read(a->lane->pointers), t->head,
+			   AGX_LANE_RING_ENTRIES);
 }
 
 void agx_cdm_report(struct agx_device *adev, const struct agx_cdm_args *a,
