@@ -52,8 +52,10 @@ static void agx_job_uncount(struct agx_job *job)
 	if (!job->counted)
 		return;
 	job->counted = false;
-	if (atomic_dec_and_test(&vm->busy))
+	if (atomic_dec_and_test(&vm->busy)) {
+		WRITE_ONCE(vm->idle_since, jiffies);
 		wake_up_all(&vm->idle);
+	}
 }
 
 static void agx_job_finish(struct agx_job *job, int error)
@@ -586,8 +588,10 @@ static int agx_queue_render(struct agx_queue *q, u64 scratch)
 		q->rlanes = l;
 	}
 	ret = agx_rlanes_reserve(adev, q->rlanes, scratch);
-	if (!ret)
+	if (!ret) {
+		agx_rctx_shrink(adev, c, &vm->busy, READ_ONCE(vm->idle_since));
 		agx_rctx_reserve(adev, c);
+	}
 out:
 	mutex_unlock(&vm->lock);
 	return ret;
