@@ -25,6 +25,8 @@
 #define IBOOT_HPD_POLL_MS 250
 #define IBOOT_HPD_TRIES 40
 #define IBOOT_SET_MODE_TRIES 5
+#define IBOOT_SWAP_ANY 0xffffffff
+#define IBOOT_WAIT_ALL_LATCHED 2
 
 enum iboot_op {
 	IBOOT_SET_SURFACE = 1,
@@ -33,6 +35,7 @@ enum iboot_op {
 	IBOOT_GET_TIMING_MODES = 4,
 	IBOOT_GET_COLOR_MODES = 5,
 	IBOOT_SET_MODE = 6,
+	IBOOT_SWAP_WAIT = 19,
 };
 
 enum iboot_surface_fmt {
@@ -81,6 +84,13 @@ struct iboot_layer {
 	__le32 eotf;
 	u8 transform;
 	u8 padding[3];
+} __packed;
+
+struct iboot_swap_wait_cmd {
+	__le32 unk;
+	__le32 swap_id;
+	__le32 mode;
+	__le32 timeout;
 } __packed;
 
 struct iboot_set_mode_cmd {
@@ -420,12 +430,23 @@ void iboot_release_fbs(struct apple_dcp *dcp)
 	}
 }
 
+static int iboot_wait_latched(struct apple_dcp *dcp)
+{
+	struct iboot_swap_wait_cmd cmd = {
+		.swap_id = cpu_to_le32(IBOOT_SWAP_ANY),
+		.mode = cpu_to_le32(IBOOT_WAIT_ALL_LATCHED),
+	};
+
+	return iboot_cmd(dcp, IBOOT_SWAP_WAIT, &cmd, sizeof(cmd), NULL, 0);
+}
+
 void iboot_flush(struct apple_dcp *dcp, struct drm_crtc *crtc,
 		 struct drm_atomic_commit *commit)
 {
 	struct drm_plane_state *ps;
 	struct iboot_layer layer;
 	struct drm_framebuffer *fb;
+	bool latched = false;
 	int fmt;
 
 	ps = drm_atomic_get_new_plane_state(commit, crtc->primary);
@@ -447,11 +468,18 @@ void iboot_flush(struct apple_dcp *dcp, struct drm_crtc *crtc,
 			layer.colorspace = cpu_to_le32(2);
 			layer.eotf = cpu_to_le32(1);
 			if (!iboot_cmd(dcp, IBOOT_SET_SURFACE, &layer,
-				       sizeof(layer), NULL, 0))
+				       sizeof(layer), NULL, 0)) {
 				iboot_hold_fb(dcp, fb);
+				latched = !iboot_wait_latched(dcp);
+			}
 		}
 	}
 
+	if (latched) {
+		dcp->iboot_last_vblank = ktime_get();
+		dcp_drm_crtc_vblank(dcp->crtc);
+		return;
+	}
 	iboot_queue_vblank(dcp, crtc);
 }
 
