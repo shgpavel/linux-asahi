@@ -67,6 +67,7 @@ struct agx_queue {
 	u64 fence_context;
 	u64 seqno;
 	bool lost;
+	u32 gen;
 };
 
 struct agx_ts {
@@ -91,6 +92,7 @@ struct agx_job {
 	unsigned long published;
 	bool counted;
 	bool done_init;
+	bool hung;
 };
 
 struct agx_file {

@@ -34,6 +34,15 @@ struct agx_mac_word {
 
 static bool mac_init;
 module_param(mac_init, bool, 0444);
+static unsigned int mac_init_objs = ~0U;
+module_param(mac_init_objs, uint, 0444);
+MODULE_PARM_DESC(mac_init_objs, "experiment: with mac_init, a mask of the objects to change (bit = object index)");
+static unsigned int mac_init_lo;
+module_param(mac_init_lo, uint, 0444);
+MODULE_PARM_DESC(mac_init_lo, "experiment: with mac_init, the lowest offset to change");
+static unsigned int mac_init_hi = ~0U;
+module_param(mac_init_hi, uint, 0444);
+MODULE_PARM_DESC(mac_init_hi, "experiment: with mac_init, change only words at offsets mac_init_lo..mac_init_hi");
 MODULE_PARM_DESC(mac_init, "experiment: overwrite the init data words that differ from macOS's (hypervisor dump) with macOS's values");
 
 static unsigned int fw_trace;
@@ -301,7 +310,7 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &adev->rx_state[AGX_RX_TRACE], &va->trace_state) ?:
 	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &adev->rx_state[AGX_RX_STATS], &va->stats_state) ?:
 	      agx_place(adev, AGX_ARENA_RW, AGX_EVENT_RING_SIZE, &adev->event_ring, &va->event_ring) ?:
-	      agx_place(adev, AGX_ARENA_RW, 0x2c000, &unused, &va->log_ring) ?:
+	      agx_place(adev, AGX_ARENA_RW, AGX_LOG_RING_SIZE, &adev->log_ring, &va->log_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, AGX_TRACE_RING_SIZE, &adev->trace_ring, &va->trace_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0x8000, &unused, &va->stats_ring) ?:
 	      agx_place(adev, AGX_ARENA_RW, 0x7c000, &unused, &va->channel15) ?:
@@ -374,7 +383,8 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 		for (i = 0; i < ARRAY_SIZE(agx_mac_words); i++) {
 			const struct agx_mac_word *w = &agx_mac_words[i];
 
-			if (w->off + 4 > size[w->obj])
+			if (w->off + 4 > size[w->obj] || !(mac_init_objs & BIT(w->obj)) ||
+			    w->off < mac_init_lo || w->off > mac_init_hi)
 				continue;
 			*(__le32 *)(base[w->obj] + w->off) = cpu_to_le32(w->val);
 			n++;

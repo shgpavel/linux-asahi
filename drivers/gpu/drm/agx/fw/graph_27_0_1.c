@@ -252,6 +252,7 @@ static void fw27_hwdata(struct fw27_hwdata *h, const struct agx_board *board,
 	h->period_ms = cpu_to_le32(board->period_ms);
 	for (i = 0; i < ARRAY_SIZE(h->unk_ffc); i++)
 		h->unk_ffc[i] = cpu_to_le32(1);
+	h->perf_wait_async = cpu_to_le32(1);
 
 	h->top_state = cpu_to_le32(top);
 	h->second.top_state = cpu_to_le32(top);
@@ -301,6 +302,10 @@ static void fw27_region_c(struct fw27_region_c *c, const struct agx_board *board
 	c->unk_5c = cpu_to_le16(U16_MAX);
 	c->unk_7c = cpu_to_le32(1);
 	c->max_power = cpu_to_le32(board->max_power_mw);
+	c->unk_60[0] = cpu_to_le32(0x10000);
+	c->unk_60[1] = cpu_to_le32(0x10000);
+	c->unk_60[2] = cpu_to_le32(0x30000);
+	c->unk_60[3] = cpu_to_le32(0x10000);
 	c->unk_8c = cpu_to_le32(1000);
 	c->unk_90 = cpu_to_le32(1000);
 	c->unk_9c = cpu_to_le32(1000);
