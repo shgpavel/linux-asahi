@@ -247,6 +247,7 @@ void dcp_hotplug(struct work_struct *work)
 		drm_edid_free(connector->drm_edid);
 		connector->drm_edid = NULL;
 		drm_edid_connector_update(&connector->base, connector->drm_edid);
+		connector->edid_waited = false;
 	}
 
 	/*
@@ -345,6 +346,59 @@ static void dcpep_got_msg(struct apple_dcp *dcp, u64 message)
 		dcpep_handle_cb(dcp, ctx_id, data, length, offset);
 }
 
+#define DCP_EDID_WAIT_MS 1000
+#define DCP_EDID_TRIES 10
+#define DCP_EDID_RETRY_MS 100
+
+static bool dcp_edid_native(const struct drm_edid *drm_edid, u32 *w, u32 *h, u64 *mhz)
+{
+	const struct edid *edid = drm_edid_raw(drm_edid);
+	const struct detailed_pixel_timing *p;
+	u32 clock, htotal, vtotal;
+
+	if (!edid)
+		return false;
+	clock = le16_to_cpu(edid->detailed_timings[0].pixel_clock) * 10000;
+	if (!clock)
+		return false;
+	p = &edid->detailed_timings[0].data.pixel_data;
+	*w = p->hactive_lo | (p->hactive_hblank_hi & 0xf0) << 4;
+	*h = p->vactive_lo | (p->vactive_vblank_hi & 0xf0) << 4;
+	htotal = *w + (p->hblank_lo | (p->hactive_hblank_hi & 0xf) << 8);
+	vtotal = *h + (p->vblank_lo | (p->vactive_vblank_hi & 0xf) << 8);
+	if (!htotal || !vtotal)
+		return false;
+	*mhz = div_u64((u64)clock * 1000, htotal * vtotal);
+	return true;
+}
+
+static u64 dcp_mode_mhz(const struct drm_display_mode *m)
+{
+	if (!m->htotal || !m->vtotal)
+		return 0;
+	return div_u64((u64)m->clock * 1000000, m->htotal * m->vtotal);
+}
+
+static int dcp_native_mode(struct apple_dcp *dcp, const struct drm_edid *drm_edid)
+{
+	u64 mhz, best = U64_MAX;
+	int i, pick = -1;
+	u32 w, h;
+
+	if (!drm_edid || !dcp_edid_native(drm_edid, &w, &h, &mhz))
+		return -1;
+	for (i = 0; i < dcp->nr_modes; i++) {
+		const struct drm_display_mode *m = &dcp->modes[i].mode;
+		u64 d = abs_diff(dcp_mode_mhz(m), mhz);
+
+		if (m->hdisplay == w && m->vdisplay == h && d < best) {
+			best = d;
+			pick = i;
+		}
+	}
+	return pick;
+}
+
 int dcp_get_modes(struct drm_connector *connector)
 {
 	struct apple_connector *apple_connector = to_apple_connector(connector);
@@ -353,7 +407,34 @@ int dcp_get_modes(struct drm_connector *connector)
 
 	struct drm_device *dev = connector->dev;
 	struct drm_display_mode *mode;
-	int i;
+	bool first = !apple_connector->edid_waited;
+	int i, native;
+
+	if (dcp->nr_modes && dcp->dcpavservep && !apple_connector->drm_edid && first) {
+		apple_connector->edid_waited = true;
+		if (!dcp->dcpavserv.enabled)
+			wait_for_completion_timeout(&dcp->dcpavserv.enable_completion,
+						    msecs_to_jiffies(DCP_EDID_WAIT_MS));
+	}
+	if (dcp->nr_modes && dcp->dcpavserv.enabled &&
+	    !apple_connector->drm_edid) {
+		const struct drm_edid *edid;
+		int tries = first ? DCP_EDID_TRIES : 1;
+
+		for (;;) {
+			edid = dcpavserv_copy_edid(dcp->dcpavserv.service);
+			if (!IS_ERR_OR_NULL(edid) || !--tries)
+				break;
+			msleep(DCP_EDID_RETRY_MS);
+		}
+		if (IS_ERR_OR_NULL(edid)) {
+			dev_info(dcp->dev, "copy_edid failed: %pe\n", edid);
+		} else {
+			drm_edid_free(apple_connector->drm_edid);
+			apple_connector->drm_edid = edid;
+		}
+	}
+	native = dcp_native_mode(dcp, apple_connector->drm_edid);
 
 	for (i = 0; i < dcp->nr_modes; ++i) {
 		mode = drm_mode_duplicate(dev, &dcp->modes[i].mode);
@@ -362,21 +443,15 @@ int dcp_get_modes(struct drm_connector *connector)
 			dev_err(dev->dev, "Failed to duplicate display mode\n");
 			return 0;
 		}
+		if (native >= 0) {
+			mode->type &= ~DRM_MODE_TYPE_PREFERRED;
+			if (i == native)
+				mode->type |= DRM_MODE_TYPE_PREFERRED;
+		}
 
 		drm_mode_probed_add(connector, mode);
 	}
 
-	if (dcp->nr_modes && dcp->dcpavserv.enabled &&
-	    !apple_connector->drm_edid) {
-		const struct drm_edid *edid;
-		edid = dcpavserv_copy_edid(dcp->dcpavserv.service);
-		if (IS_ERR_OR_NULL(edid)) {
-			dev_info(dcp->dev, "copy_edid failed: %pe\n", edid);
-		} else {
-			drm_edid_free(apple_connector->drm_edid);
-			apple_connector->drm_edid = edid;
-		}
-	}
 	if (dcp->nr_modes && apple_connector->drm_edid)
 		drm_edid_connector_update(connector, apple_connector->drm_edid);
 
