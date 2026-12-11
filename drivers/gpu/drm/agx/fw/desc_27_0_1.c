@@ -78,6 +78,7 @@ static const struct agx_fw_ops fw27_ops = {
 	.recovery_fault = fw27_recovery_fault,
 	.recovery_victim = fw27_recovery_victim,
 	.recovery_stop = fw27_recovery_stop,
+	.recovery_rebuild = fw27_recovery_rebuild,
 	.notifier_pending = fw27_notifier_pending,
 	.graph = fw27_graph,
 	.map_notify = fw27_map_notify,

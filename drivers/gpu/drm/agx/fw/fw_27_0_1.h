@@ -48,6 +48,7 @@ static inline struct fw27_le56 fw27_le56(u64 v)
 #define FW27_SB_RECOVERY_FAULT	0x50bc
 #define FW27_SB_RECOVERY_COUNT	0x5180
 #define FW27_SB_RECOVERY_STATE	0x5190
+#define FW27_SB_REBUILD		0x51b4
 #define FW27_STOP_MSG		0x86ULL
 
 #define FW27_MSG_INIT		0x81ULL
@@ -204,6 +205,7 @@ struct fw27_hwdata {
 		AT(0x0fec, __le32 clocks_per_ms);
 		AT(0x0ff4, __le32 period_ms);
 		AT(0x0ffc, __le32 unk_ffc[3]);
+		AT(0x1054, __le32 perf_wait_async);
 		AT(0x10e0, __le32 top_state);
 		AT(0x10e4, __le32 freq_high[AGX_MAX_STATES]);
 		AT(0x1124, __le32 volt_core[AGX_MAX_STATES][16]);
@@ -236,6 +238,7 @@ struct fw27_region_c {
 		AT(0x058, __le16 unk_58);
 		AT(0x05a, __le16 unk_5a);
 		AT(0x05c, __le16 unk_5c);
+		AT(0x060, __le32 unk_60[4]);
 		AT(0x07c, __le32 unk_7c);
 		AT(0x088, __le32 max_power);
 		AT(0x08c, __le32 unk_8c);
@@ -1048,6 +1051,7 @@ u32 fw27_recovery_reason(const void *status_b);
 u32 fw27_recovery_fault(const void *status_b);
 bool fw27_recovery_victim(const void *status_b, u32 i, struct agx_victim *v);
 u64 fw27_recovery_stop(u64 count);
+void fw27_recovery_rebuild(void *status_b);
 u32 fw27_notifier_pending(const void *notifier);
 int fw27_graph(const struct agx_board *board, const struct agx_graph_va *va, u32 entropy,
 	       const struct agx_graph_mem *mem);

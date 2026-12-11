@@ -294,3 +294,8 @@ u64 fw27_recovery_stop(u64 count)
 {
 	return FW27_STOP_MSG << 48 | (count & GENMASK_ULL(43, 0));
 }
+
+void fw27_recovery_rebuild(void *status_b)
+{
+	WRITE_ONCE(*(__le32 *)(status_b + FW27_SB_REBUILD), cpu_to_le32(1));
+}

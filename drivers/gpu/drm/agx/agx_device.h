@@ -73,6 +73,7 @@ enum agx_rx {
 #define AGX_TRACE_ENTRY		0x48
 #define AGX_TRACE_HIST		128
 #define AGX_GROW_QUEUE		8
+#define AGX_LOG_RING_SIZE	0x2c000
 
 enum agx_arena {
 	AGX_ARENA_RO,
@@ -110,6 +111,7 @@ struct agx_device {
 	struct agx_rfw *rfw[64];
 	void *slot_table;
 	u64 subpipe_state[4];
+	void *log_ring;
 	void *rx_state[AGX_NR_RX];
 	void *event_ring;
 	void *trace_ring;
@@ -151,6 +153,8 @@ struct agx_device {
 	struct work_struct grow_work;
 	struct agx_grow_req grows[AGX_GROW_QUEUE];
 	struct work_struct recovery_work;
+	struct work_struct hang_work;
+	u32 reset_gen;
 	struct rw_semaphore publish_sem;
 	u32 recovery_culprit;
 	bool recovery_queued;
@@ -160,6 +164,7 @@ struct agx_device {
 	bool registered;
 	struct dentry *debugfs;
 	struct debugfs_blob_wrapper status_blob;
+	struct debugfs_blob_wrapper log_blob;
 	struct delayed_work boot_work;
 	enum agx_stop stop;
 	bool crashed;
