@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include <linux/moduleparam.h>
 #include <linux/bits.h>
 #include <linux/errno.h>
 #include <linux/string.h>
@@ -286,6 +287,10 @@ static void fw27_hwdata(struct fw27_hwdata *h, const struct agx_board *board,
 	h->core_pm_b = 1;
 }
 
+static unsigned int fault_control = 3;
+module_param(fault_control, uint, 0444);
+MODULE_PARM_DESC(fault_control, "GPU fault control in init data region C: 3 soft faults (default, as macOS), 0 hard faults");
+
 static void fw27_region_c(struct fw27_region_c *c, const struct agx_board *board)
 {
 	memset(c, 0, sizeof(*c));
@@ -309,7 +314,7 @@ static void fw27_region_c(struct fw27_region_c *c, const struct agx_board *board
 	c->unk_9cc[0] = cpu_to_le32(64);
 	c->unk_9cc[1] = cpu_to_le32(64);
 	c->unk_9cc[2] = cpu_to_le32(2);
-	c->fault_control = cpu_to_le32(3);
+	c->fault_control = cpu_to_le32(fault_control);
 	c->unk_e30 = cpu_to_le32(1);
 }
 

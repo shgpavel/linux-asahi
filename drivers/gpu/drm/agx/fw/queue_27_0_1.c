@@ -30,7 +30,7 @@ int fw27_queue(void *out, const struct agx_queue_va *va)
 	q->jobs = cpu_to_le64(va->jobs);
 	q->private = cpu_to_le64(va->private);
 	q->unk_2c = cpu_to_le32(U32_MAX);
-	q->priority[0] = cpu_to_le32(va->compute ? 0 : va->priority);
+	q->priority[0] = cpu_to_le32(va->preempt ? va->priority : 0);
 	q->priority[1] = cpu_to_le32(va->priority);
 	q->priority_mask = cpu_to_le64(fw27_priorities[va->priority].mask);
 	q->priority_first = cpu_to_le32(fw27_priorities[va->priority].first);
@@ -240,4 +240,57 @@ bool fw27_grow_request(const void *event, struct agx_grow_req *r)
 	r->subpipe = le32_to_cpu(e->arg[3]);
 	r->halt = le64_to_cpu(e->halt_count);
 	return true;
+}
+
+bool fw27_recovery_event(const void *event, u32 *culprit)
+{
+	const struct fw27_event *e = event;
+
+	if (le32_to_cpu(e->kind) != FW27_EVENT_RESTART)
+		return false;
+	*culprit = le32_to_cpu(e->arg[2]);
+	return true;
+}
+
+u64 fw27_recovery_count(const void *status_b)
+{
+	return le64_to_cpu(READ_ONCE(*(const __le64 *)(status_b + FW27_SB_RECOVERY_COUNT)));
+}
+
+u32 fw27_recovery_state(const void *status_b)
+{
+	return le32_to_cpu(READ_ONCE(*(const __le32 *)(status_b + FW27_SB_RECOVERY_STATE)));
+}
+
+void fw27_recovery_set_state(void *status_b, u32 state)
+{
+	WRITE_ONCE(*(__le32 *)(status_b + FW27_SB_RECOVERY_STATE), cpu_to_le32(state));
+}
+
+u32 fw27_recovery_reason(const void *status_b)
+{
+	return le32_to_cpu(READ_ONCE(*(const __le32 *)(status_b + FW27_SB_RECOVERY_REASON)));
+}
+
+u32 fw27_recovery_fault(const void *status_b)
+{
+	return le32_to_cpu(READ_ONCE(*(const __le32 *)(status_b + FW27_SB_RECOVERY_FAULT)));
+}
+
+bool fw27_recovery_victim(const void *status_b, u32 i, struct agx_victim *v)
+{
+	const __le32 *e = status_b + FW27_SB_VICTIMS + i * 8;
+	u32 flags = le32_to_cpu(READ_ONCE(e[0]));
+
+	if (!(flags & BIT(0)))
+		return false;
+	v->guilty = flags & BIT(1);
+	v->slot = (flags >> 4) & 0x7f;
+	v->stamp = le32_to_cpu(READ_ONCE(e[1]));
+	return true;
+}
+
+u64 fw27_recovery_stop(u64 count)
+{
+	return FW27_STOP_MSG << 48 | (count & GENMASK_ULL(43, 0));
 }

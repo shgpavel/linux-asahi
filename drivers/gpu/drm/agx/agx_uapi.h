@@ -66,6 +66,7 @@ struct agx_queue {
 	spinlock_t fence_lock;
 	u64 fence_context;
 	u64 seqno;
+	bool lost;
 };
 
 struct agx_ts {
