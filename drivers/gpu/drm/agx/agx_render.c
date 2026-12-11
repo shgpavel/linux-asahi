@@ -158,6 +158,10 @@ static bool render_records = true;
 module_param(render_records, bool, 0444);
 MODULE_PARM_DESC(render_records, "TA and 3D microsequences point at the firmware's own subpipe records (main + 0x254 + 4 and main + 0x25c + 8, as Gravity), which its tiler-overflow handling reads (default on); off: a private page per lane");
 
+static unsigned int tvb_shrink_ms = 5000;
+module_param(tvb_shrink_ms, uint, 0644);
+MODULE_PARM_DESC(tvb_shrink_ms, "return a GPU context's grown tiler blocks after it has been idle this long (default 5000; 0 never)");
+
 static bool sync_grow;
 module_param(sync_grow, bool, 0444);
 MODULE_PARM_DESC(sync_grow, "experiment: set the fragment Work's synchronous-growth flag (+0xb80), which the firmware reads when the 3D stage of a render that overflowed the tiler pool finishes");
@@ -292,21 +296,30 @@ static int agx_rfw_get(struct agx_device *adev, u32 id, struct agx_rfw **out)
 	return 0;
 }
 
+static void agx_rctx_support(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f)
+{
+	u32 pages = AGX_RDR_NR_BUFFERS * AGX_RDR_BUFFER_PAGES;
+	struct agx_compute_pool p = {
+		.directory = c->private + AGX_RP_DIRECTORY,
+		.table = c->private + AGX_RP_TABLE,
+		.entries = ALIGN(2 * pages, AGX_UAT_PAGE / sizeof(u64)),
+		.pages = pages,
+		.id = c->id,
+		.buffers = AGX_RDR_NR_BUFFERS,
+		.shared_state = AGX_RDR_SUPPORT_SHARED + (u64)c->id * AGX_UAT_PAGE,
+	};
+
+	memset(f->support, 0, AGX_UAT_PAGE);
+	memset(f->support_shared, 0, AGX_UAT_PAGE);
+	adev->fw->ops->compute_support(f->support, &p);
+}
+
 static int agx_rctx_pool(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f)
 {
 	u32 pages = AGX_RDR_NR_BUFFERS * AGX_RDR_BUFFER_PAGES;
 	u32 entries = ALIGN(2 * pages, AGX_UAT_PAGE / sizeof(u64));
 	u64 directory = c->private + AGX_RP_DIRECTORY, table = c->private + AGX_RP_TABLE;
 	u64 buffers = c->private + AGX_RP_BUFFERS;
-	struct agx_compute_pool p = {
-		.directory = directory,
-		.table = table,
-		.entries = entries,
-		.pages = pages,
-		.id = c->id,
-		.buffers = AGX_RDR_NR_BUFFERS,
-		.shared_state = AGX_RDR_SUPPORT_SHARED + (u64)c->id * AGX_UAT_PAGE,
-	};
 	__le64 *dir;
 	void *tab;
 	unsigned int i;
@@ -328,9 +341,7 @@ static int agx_rctx_pool(struct agx_device *adev, struct agx_rctx *c, struct agx
 	}
 	for (i = 0; i < pages; i++)
 		dir[i] = cpu_to_le64(agx_rdr_operand(buffers, i));
-	memset(f->support, 0, AGX_UAT_PAGE);
-	memset(f->support_shared, 0, AGX_UAT_PAGE);
-	adev->fw->ops->compute_support(f->support, &p);
+	agx_rctx_support(adev, c, f);
 	return 0;
 }
 
@@ -344,12 +355,29 @@ static u64 agx_rctx_block_va(const struct agx_rctx *c, unsigned int i)
 	       (u64)(i - AGX_TVB_LOW_BLOCKS) * AGX_TVB_BLOCK_STRIDE;
 }
 
-static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f, int view)
+static void agx_rctx_tvb_state(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
 	u64 tvb = AGX_RDR_TVB + (u64)c->id * AGX_RDR_TVB_STRIDE;
 	struct agx_tvb_va *t = &c->tvb;
 	u64 off;
+
+	t->nr_blocks = c->blocks;
+	for (off = 0; off < AGX_TVB_LOW; off += AGX_UAT_PAGE)
+		ops->tvb_page(f->low + off, t, tvb + off);
+	ops->tvb_page(f->counter, t, t->counter);
+	for (off = 0; off < AGX_TVB_HIGH; off += AGX_UAT_PAGE)
+		ops->tvb_page(f->high + off, t, t->blocks + off);
+	ops->buffer_descriptor(adev->slot_table + t->slot * 16, AGX_TVB_PAGE_ALIAS,
+			       c->blocks * AGX_TVB_BLOCK_PAGES, 0,
+			       tvb_desc >= 2 ? c->blocks * AGX_TVB_BLOCK_PAGES : 0,
+			       tvb_desc == 1 || tvb_desc == 2);
+}
+
+static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f, int view)
+{
+	u64 tvb = AGX_RDR_TVB + (u64)c->id * AGX_RDR_TVB_STRIDE;
+	struct agx_tvb_va *t = &c->tvb;
 	unsigned int i;
 	int ret;
 
@@ -381,11 +409,6 @@ static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_
 		if (ret)
 			return ret;
 	}
-	for (off = 0; off < AGX_TVB_LOW; off += AGX_UAT_PAGE)
-		ops->tvb_page(f->low + off, t, tvb + off);
-	ops->tvb_page(f->counter, t, t->counter);
-	for (off = 0; off < AGX_TVB_HIGH; off += AGX_UAT_PAGE)
-		ops->tvb_page(f->high + off, t, t->blocks + off);
 	if (view != AGX_RDR_VIEW_NONE) {
 		ret = agx_space_map(c->space, AGX_TVB_PAGE_ALIAS,
 				    f->high_pa + AGX_TVB_PAGES - AGX_TVB_BLOCK_LIST, AGX_TVB_PAGE_LIST,
@@ -393,10 +416,7 @@ static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_
 		if (ret)
 			return ret;
 	}
-	ops->buffer_descriptor(adev->slot_table + t->slot * 16, AGX_TVB_PAGE_ALIAS,
-			       c->blocks * AGX_TVB_BLOCK_PAGES, 0,
-			       tvb_desc >= 2 ? c->blocks * AGX_TVB_BLOCK_PAGES : 0,
-			       tvb_desc == 1 || tvb_desc == 2);
+	agx_rctx_tvb_state(adev, c, f);
 	return 0;
 }
 
@@ -422,6 +442,7 @@ int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space 
 	c->id = id;
 	c->blocks = clamp_t(unsigned int, tvb_blocks, AGX_TVB_BLOCKS, AGX_TVB_LOW_BLOCKS);
 	c->backed = c->blocks;
+	c->initial_blocks = c->blocks;
 	c->max_blocks = min3(tvb_max_blocks, (u32)AGX_TVB_FW_BLOCKS,
 			     (u32)(AGX_TVB_LOW_BLOCKS + (end - private - AGX_RENDER_PRIVATE_SIZE) /
 						   AGX_TVB_BLOCK_STRIDE));
@@ -446,6 +467,38 @@ void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c)
 	memset(adev->slot_table + c->tvb.slot * 16, 0, 16);
 	wmb();
 	mutex_unlock(&adev->render_lock);
+}
+
+void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c, atomic_t *busy,
+		     unsigned long idle_since)
+{
+	u32 keep = c->initial_blocks, backed, n;
+	struct agx_rfw *f;
+
+	if (!tvb_shrink_ms || !c->free || READ_ONCE(c->backed) <= keep * AGX_TVB_GROWTH ||
+	    !time_after(jiffies, idle_since + msecs_to_jiffies(tvb_shrink_ms)))
+		return;
+	mutex_lock(&adev->render_lock);
+	f = adev->rfw[c->id];
+	if (atomic_read(busy) || !f || f->rctx != c) {
+		mutex_unlock(&adev->render_lock);
+		return;
+	}
+	backed = c->backed;
+	c->blocks = keep;
+	c->backed = keep;
+	c->submitted = 0;
+	c->counted = 0;
+	c->next_scene = 0;
+	c->initialized = false;
+	agx_rctx_support(adev, c, f);
+	agx_rctx_tvb_state(adev, c, f);
+	wmb();
+	mutex_unlock(&adev->render_lock);
+	for (n = keep; n < backed; n++)
+		c->free(c->alloc_ctx, agx_rctx_block_va(c, n), AGX_TVB_BLOCK_SIZE);
+	agx_rdr_flush(c->context);
+	dev_dbg(adev->dev, "tiler pool %u: idle, %u -> %u blocks\n", c->id, backed, keep);
 }
 
 void agx_rctx_reserve(struct agx_device *adev, struct agx_rctx *c)

@@ -20,6 +20,7 @@
 
 struct agx_alloc {
 	struct list_head node;
+	u64 va;
 	void *cpu;
 	dma_addr_t dma;
 	size_t size;
@@ -68,6 +69,7 @@ static int agx_vm_alloc_one(struct agx_vm *vm, u64 va, size_t size, u64 prot, vo
 	if (!a)
 		return -ENOMEM;
 	a->size = ALIGN(size, AGX_UAT_PAGE);
+	a->va = va;
 	a->cpu = dma_alloc_coherent(vm->adev->dev, a->size, &a->dma, GFP_KERNEL);
 	if (!a->cpu) {
 		kfree(a);
@@ -82,6 +84,26 @@ static int agx_vm_alloc_one(struct agx_vm *vm, u64 va, size_t size, u64 prot, vo
 	list_add(&a->node, &vm->allocs);
 	if (cpu)
 		*cpu = a->cpu;
+	return 0;
+}
+
+int agx_vm_unalloc(void *ctx, u64 va, size_t size)
+{
+	struct agx_vm *vm = ctx;
+	struct agx_alloc *a, *at;
+	bool freed = false;
+
+	list_for_each_entry_safe(a, at, &vm->allocs, node) {
+		if (a->va < va || a->va + a->size > va + size)
+			continue;
+		agx_space_unmap(&vm->low, a->va, a->size);
+		list_del(&a->node);
+		dma_free_coherent(vm->adev->dev, a->size, a->cpu, a->dma);
+		kfree(a);
+		freed = true;
+	}
+	if (freed)
+		agx_vm_flush(vm);
 	return 0;
 }
 
@@ -168,6 +190,7 @@ int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out)
 		return ret;
 	}
 	c->reserve_wanted = agx_vm_reserve_wanted;
+	c->free = agx_vm_unalloc;
 	vm->rctx = c;
 	*out = c;
 	return 0;

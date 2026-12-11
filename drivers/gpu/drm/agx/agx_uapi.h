@@ -47,6 +47,7 @@ struct agx_vm {
 	atomic_t busy;
 	wait_queue_head_t idle;
 	struct work_struct topup;
+	unsigned long idle_since;
 };
 
 struct agx_queue {
@@ -108,6 +109,7 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 		u64 range, u64 addr);
 int agx_vm_client(struct agx_vm *vm, u64 *va);
 int agx_vm_alloc(void *ctx, u64 va, size_t size, u64 prot, void **cpu);
+int agx_vm_unalloc(void *ctx, u64 va, size_t size);
 int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out);
 int agx_pool_id_get(struct agx_device *adev);
 void agx_pool_id_put(struct agx_device *adev, u32 id);
