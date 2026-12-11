@@ -23,6 +23,7 @@ struct apple_connector {
 	struct platform_device *dcp;
 
 	const struct drm_edid *drm_edid;
+	bool edid_waited;
 
 	/* Workqueue for sending hotplug events to the associated device */
 	struct work_struct hotplug_wq;
