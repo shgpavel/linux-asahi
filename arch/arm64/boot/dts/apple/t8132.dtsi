@@ -440,7 +440,7 @@
 
 		disp0_dart: iommu@30a300000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x3 0x0a300000 0x0 0x4000>;
+			reg = <0x3 0x0a300000 0x0 0xc000>;
 			#iommu-cells = <5>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 678 IRQ_TYPE_LEVEL_HIGH>;
@@ -450,7 +450,7 @@
 
 		dcp_dart: iommu@30a340000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x3 0x0a340000 0x0 0x4000>;
+			reg = <0x3 0x0a340000 0x0 0x20000>;
 			#iommu-cells = <5>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 678 IRQ_TYPE_LEVEL_HIGH>;
@@ -755,7 +755,7 @@
 
 		dart_aop: iommu@390f00000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x3 0x90f00000 0x0 0x4000>;
+			reg = <0x3 0x90f00000 0x0 0xc000>;
 			#iommu-cells = <5>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 457 IRQ_TYPE_LEVEL_HIGH>;
@@ -1065,7 +1065,7 @@
 
 		dwc3_0_dart_0: iommu@402f00000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x4 0x02f00000 0x0 0x4000>;
+			reg = <0x4 0x02f00000 0x0 0xc000>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1283 IRQ_TYPE_LEVEL_HIGH>;
 			power-domains = <&ps_atc0_usb>;
@@ -1074,7 +1074,7 @@
 
 		dwc3_0_dart_1: iommu@402f80000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x4 0x02f80000 0x0 0x4000>;
+			reg = <0x4 0x02f80000 0x0 0xc000>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1283 IRQ_TYPE_LEVEL_HIGH>;
 			power-domains = <&ps_atc0_usb>;
@@ -1120,7 +1120,7 @@
 
 		dwc3_1_dart_0: iommu@40af00000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x4 0x0af00000 0x0 0x4000>;
+			reg = <0x4 0x0af00000 0x0 0xc000>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1345 IRQ_TYPE_LEVEL_HIGH>;
 			power-domains = <&ps_atc1_usb>;
@@ -1129,7 +1129,7 @@
 
 		dwc3_1_dart_1: iommu@40af80000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x4 0x0af80000 0x0 0x4000>;
+			reg = <0x4 0x0af80000 0x0 0xc000>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1345 IRQ_TYPE_LEVEL_HIGH>;
 			power-domains = <&ps_atc1_usb>;
@@ -1175,7 +1175,7 @@
 
 		dwc3_2_dart_0: iommu@412f00000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x4 0x12f00000 0x0 0x4000>;
+			reg = <0x4 0x12f00000 0x0 0xc000>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1407 IRQ_TYPE_LEVEL_HIGH>;
 			power-domains = <&ps_atc2_usb>;
@@ -1184,7 +1184,7 @@
 
 		dwc3_2_dart_1: iommu@412f80000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x4 0x12f80000 0x0 0x4000>;
+			reg = <0x4 0x12f80000 0x0 0xc000>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1407 IRQ_TYPE_LEVEL_HIGH>;
 			power-domains = <&ps_atc2_usb>;
@@ -1230,7 +1230,7 @@
 
 		dwc3_3_dart_0: iommu@41af00000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x4 0x1af00000 0x0 0x4000>;
+			reg = <0x4 0x1af00000 0x0 0xc000>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1469 IRQ_TYPE_LEVEL_HIGH>;
 			power-domains = <&ps_atc3_usb>;
@@ -1239,7 +1239,7 @@
 
 		dwc3_3_dart_1: iommu@41af80000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x4 0x1af80000 0x0 0x4000>;
+			reg = <0x4 0x1af80000 0x0 0xc000>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1469 IRQ_TYPE_LEVEL_HIGH>;
 			power-domains = <&ps_atc3_usb>;
@@ -1289,7 +1289,7 @@
 
 		pcie0_dart: iommu@490000000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x4 0x90000000 0x0 0x4000>;
+			reg = <0x4 0x90000000 0x0 0x20000>;
 			#iommu-cells = <1>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1232 IRQ_TYPE_LEVEL_HIGH>;
@@ -1309,7 +1309,7 @@
 
 		pcie2_dart: iommu@492000000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
-			reg = <0x4 0x92000000 0x0 0x4000>;
+			reg = <0x4 0x92000000 0x0 0x20000>;
 			#iommu-cells = <1>;
 			interrupt-parent = <&aic>;
 			interrupts = <AIC_IRQ 1250 IRQ_TYPE_LEVEL_HIGH>;
