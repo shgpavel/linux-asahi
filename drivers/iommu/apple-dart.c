@@ -132,6 +132,18 @@
 
 #define DART_T8110_ERROR_STREAMS 0x1c0
 
+#define DART_V22_VERSION 0x202
+#define DART_V22_EXCEPTION 0x4000
+#define DART_V22_ERROR_MASK 0x4060
+#define DART_V22_RECORD(sid) (0x8000 + 0x40 * (sid))
+#define DART_V22_RECORD_SUMMARY 0x00
+#define DART_V22_RECORD_ADDR_LO 0x08
+#define DART_V22_RECORD_ADDR_HI 0x0c
+#define DART_V22_RECORD_AXI_ID 0x18
+#define DART_V22_SUMMARY_CODE GENMASK(3, 0)
+#define DART_V22_SUMMARY_WRITE BIT(8)
+#define DART_V22_SUMMARY_LEVEL GENMASK(13, 12)
+
 #define DART_T8110_PROTECT 0x200
 #define DART_T8110_UNPROTECT 0x204
 #define DART_T8110_PROTECT_LOCK 0x208
@@ -237,6 +249,7 @@ struct apple_dart {
 	u32 four_level : 1;
 	u32 locked : 1;
 	u32 shared : 1;
+	u32 v22 : 1;
 
 	struct iommu_group *sid2group[DART_MAX_STREAMS];
 	struct iommu_device iommu;
@@ -622,6 +635,17 @@ apple_dart_t8110_hw_is_remapped(struct apple_dart *dart, int sid)
 	return (tcr & FIELD_PREP(DART_T8110_TCR_REMAP_ENABLE, 1)) != 0;
 }
 
+static void apple_dart_v22_clear(struct apple_dart *dart)
+{
+	int i;
+
+	for (i = 0; i < BITS_TO_U32(dart->num_streams); i++) {
+		void __iomem *reg = dart->regs + DART_V22_EXCEPTION + 4 * i;
+
+		writel(readl(reg), reg);
+	}
+}
+
 static int apple_dart_hw_reset(struct apple_dart *dart)
 {
 	struct apple_dart_stream_map stream_map;
@@ -638,9 +662,14 @@ static int apple_dart_hw_reset(struct apple_dart *dart)
 		writel(U32_MAX, dart->regs + dart->hw->enable_streams + 4 * i);
 
 	/* clear any pending errors before the interrupt is unmasked */
-	writel(readl(dart->regs + dart->hw->error), dart->regs + dart->hw->error);
+	if (dart->v22)
+		apple_dart_v22_clear(dart);
+	else
+		writel(readl(dart->regs + dart->hw->error), dart->regs + dart->hw->error);
 
-	if (dart->hw->type == DART_T8110)
+	if (dart->v22)
+		writel(0, dart->regs + DART_V22_ERROR_MASK);
+	else if (dart->hw->type == DART_T8110)
 		writel(0,  dart->regs + DART_T8110_ERROR_MASK);
 
 	return dart->hw->invalidate_tlb(&stream_map);
@@ -1430,13 +1459,56 @@ static irqreturn_t apple_dart_t8110_irq(int irq, void *dev)
 	return IRQ_HANDLED;
 }
 
+static const char *const apple_dart_v22_faults[] = {
+	"translation fault", "write protect", "read protect", "drop protect",
+	"AXI decode", "AXI error", "fill region", "region protect", "CTRR",
+	"APF reject", "BPF reject", "STT mismatch", "STT flush", "external",
+	"illegal SID",
+};
+
+static irqreturn_t apple_dart_v22_irq(int irq, void *dev)
+{
+	struct apple_dart *dart = dev;
+	bool handled = false;
+	int i;
+
+	for (i = 0; i < BITS_TO_U32(dart->num_streams); i++) {
+		void __iomem *reg = dart->regs + DART_V22_EXCEPTION + 4 * i;
+		unsigned long pending = readl(reg);
+		unsigned int bit;
+
+		if (!pending)
+			continue;
+		for_each_set_bit(bit, &pending, 32) {
+			void __iomem *r = dart->regs + DART_V22_RECORD(32 * i + bit);
+			u32 s = readl(r + DART_V22_RECORD_SUMMARY);
+			u32 code = FIELD_GET(DART_V22_SUMMARY_CODE, s);
+			u64 addr = readl(r + DART_V22_RECORD_ADDR_LO) |
+				   (u64)readl(r + DART_V22_RECORD_ADDR_HI) << 32;
+
+			dev_err_ratelimited(dart->dev,
+					    "%s fault: sid %u status 0x%x (%s, level %lu) at 0x%llx axi 0x%x\n",
+					    s & DART_V22_SUMMARY_WRITE ? "write" : "read",
+					    32 * i + bit, s,
+					    code < ARRAY_SIZE(apple_dart_v22_faults) ?
+					    apple_dart_v22_faults[code] : "unknown",
+					    FIELD_GET(DART_V22_SUMMARY_LEVEL, s), addr,
+					    readl(r + DART_V22_RECORD_AXI_ID));
+		}
+		writel(pending, reg);
+		readl(reg);
+		handled = true;
+	}
+	return handled ? IRQ_HANDLED : IRQ_NONE;
+}
+
 static irqreturn_t apple_dart_irq(int irq, void *dev)
 {
 	irqreturn_t ret;
 	struct apple_dart *dart = dev;
 
 	WARN_ON(pm_runtime_get_sync(dart->dev) < 0);
-	ret = dart->hw->irq_handler(irq, dev);
+	ret = dart->v22 ? apple_dart_v22_irq(irq, dev) : dart->hw->irq_handler(irq, dev);
 	pm_runtime_put(dart->dev);
 	return ret;
 }
@@ -1512,6 +1584,8 @@ static int apple_dart_probe(struct platform_device *pdev)
 		dart->oas = FIELD_GET(DART_T8110_PARAMS3_PA_WIDTH, dart_params[2]);
 		dart->num_streams = FIELD_GET(DART_T8110_PARAMS4_NUM_SIDS, dart_params[3]);
 		dart->four_level = dart->ias > 36;
+		dart->v22 = (dart_params[2] & 0xffff) >= DART_V22_VERSION &&
+			    resource_size(res) >= DART_V22_RECORD(dart->num_streams);
 		break;
 	}
 
@@ -1528,6 +1602,8 @@ static int apple_dart_probe(struct platform_device *pdev)
 		ret = apple_dart_hw_reset(dart);
 		if (ret)
 			goto err_clk_disable;
+	} else if (dart->v22) {
+		apple_dart_v22_clear(dart);
 	}
 
 	ret = request_irq(dart->irq, apple_dart_irq, IRQF_SHARED,
