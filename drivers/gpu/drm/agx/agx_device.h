@@ -187,6 +187,8 @@ struct agx_device {
 extern const char * const agx_region_names[AGX_NR_REGIONS];
 extern const char * const agx_stop_names[AGX_NR_STOPS];
 
+extern bool agx_dump_on_timeout;
+
 int agx_boot(struct agx_device *adev, enum agx_stop stop);
 int agx_init(struct agx_device *adev);
 int agx_control(struct agx_device *adev);
