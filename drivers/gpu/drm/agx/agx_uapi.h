@@ -90,6 +90,7 @@ struct agx_job {
 	struct agx_rargs rargs;
 	struct agx_rticket rticket;
 	struct agx_ts *ts[4];
+	u16 barrier[2];
 	bool render;
 	struct list_head flight;
 	unsigned long published;

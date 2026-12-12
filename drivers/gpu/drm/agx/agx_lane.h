@@ -27,6 +27,15 @@
 struct agx_device;
 struct agx_space;
 
+struct agx_wait {
+	u64 stamp;
+	u32 value;
+	u32 event;
+	u32 stamp_self;
+	u32 uuid;
+	u32 kind;
+};
+
 typedef int (*agx_client_alloc)(void *ctx, u64 va, size_t size, u64 prot, void **cpu);
 
 struct agx_lane {
@@ -43,6 +52,9 @@ struct agx_lane {
 	u64 shared_va;
 	u32 uuid;
 	u32 stamp0;
+	u32 head;
+	u32 last;
+	bool waitable;
 	bool compute;
 	bool owned;
 };
@@ -78,6 +90,8 @@ struct agx_cdm_args {
 	u64 time_start;
 	u64 time_end;
 	u32 context;
+	struct agx_wait deps[1];
+	u32 nr_deps;
 };
 
 struct agx_cdm_ticket {
@@ -98,6 +112,7 @@ struct agx_cdm_state {
 
 int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event);
 int agx_lane_reset(struct agx_device *adev, struct agx_lane *l);
+bool agx_lane_target(const struct agx_lane *l, u32 kind, struct agx_wait *w);
 int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event, bool compute,
 		   const struct agx_lane *owner, u32 stamp);
 void agx_lane_retire(struct agx_device *adev, const struct agx_lane *l);
