@@ -3,6 +3,7 @@
 #define __AGX_UAT_H__
 
 #include <linux/bits.h>
+#include <linux/mutex.h>
 #include <linux/types.h>
 
 #define AGX_UAT_PAGE		0x4000ULL
@@ -48,6 +49,7 @@ struct agx_uat {
 	void *ctx;
 	struct agx_uat_table table[AGX_UAT_TABLES];
 	unsigned int nr_tables;
+	struct mutex lock;
 };
 
 struct agx_space {

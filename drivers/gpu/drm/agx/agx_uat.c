@@ -93,7 +93,8 @@ static int agx_uat_walk(struct agx_space *s, u64 va, bool alloc, u64 **pte)
 	return 0;
 }
 
-int agx_space_new(struct agx_uat *uat, struct agx_space *s, u64 base, unsigned int level)
+static int agx_space_new_locked(struct agx_uat *uat, struct agx_space *s, u64 base,
+				unsigned int level)
 {
 	u64 pa;
 	u64 *cpu;
@@ -111,8 +112,8 @@ int agx_space_new(struct agx_uat *uat, struct agx_space *s, u64 base, unsigned i
 	return 0;
 }
 
-int agx_space_borrow(struct agx_uat *uat, struct agx_space *s, void *cpu, u64 pa, u64 base,
-		     unsigned int level)
+static int agx_space_borrow_locked(struct agx_uat *uat, struct agx_space *s, void *cpu, u64 pa,
+				   u64 base, unsigned int level)
 {
 	int ret;
 
@@ -129,7 +130,7 @@ int agx_space_borrow(struct agx_uat *uat, struct agx_space *s, void *cpu, u64 pa
 	return 0;
 }
 
-int agx_space_map(struct agx_space *s, u64 va, u64 pa, u64 size, u64 prot)
+static int agx_space_map_locked(struct agx_space *s, u64 va, u64 pa, u64 size, u64 prot)
 {
 	u64 off;
 	int ret;
@@ -151,7 +152,7 @@ int agx_space_map(struct agx_space *s, u64 va, u64 pa, u64 size, u64 prot)
 	return 0;
 }
 
-int agx_space_unmap(struct agx_space *s, u64 va, u64 size)
+static int agx_space_unmap_locked(struct agx_space *s, u64 va, u64 size)
 {
 	u64 off;
 	int ret;
@@ -182,7 +183,7 @@ void agx_uat_destroy(struct agx_uat *uat)
 	uat->nr_tables = 0;
 }
 
-int agx_space_translate(struct agx_space *s, u64 va, u64 *pa)
+static int agx_space_translate_locked(struct agx_space *s, u64 va, u64 *pa)
 {
 	u64 *pte;
 	int ret;
@@ -194,4 +195,55 @@ int agx_space_translate(struct agx_space *s, u64 va, u64 *pa)
 		return -ENOENT;
 	*pa = (*pte & AGX_PTE_ADDR) | (va & (AGX_UAT_PAGE - 1));
 	return 0;
+}
+
+int agx_space_new(struct agx_uat *uat, struct agx_space *s, u64 base, unsigned int level)
+{
+	int ret;
+
+	mutex_lock(&uat->lock);
+	ret = agx_space_new_locked(uat, s, base, level);
+	mutex_unlock(&uat->lock);
+	return ret;
+}
+
+int agx_space_borrow(struct agx_uat *uat, struct agx_space *s, void *cpu, u64 pa, u64 base,
+		     unsigned int level)
+{
+	int ret;
+
+	mutex_lock(&uat->lock);
+	ret = agx_space_borrow_locked(uat, s, cpu, pa, base, level);
+	mutex_unlock(&uat->lock);
+	return ret;
+}
+
+int agx_space_map(struct agx_space *s, u64 va, u64 pa, u64 size, u64 prot)
+{
+	int ret;
+
+	mutex_lock(&s->uat->lock);
+	ret = agx_space_map_locked(s, va, pa, size, prot);
+	mutex_unlock(&s->uat->lock);
+	return ret;
+}
+
+int agx_space_unmap(struct agx_space *s, u64 va, u64 size)
+{
+	int ret;
+
+	mutex_lock(&s->uat->lock);
+	ret = agx_space_unmap_locked(s, va, size);
+	mutex_unlock(&s->uat->lock);
+	return ret;
+}
+
+int agx_space_translate(struct agx_space *s, u64 va, u64 *pa)
+{
+	int ret;
+
+	mutex_lock(&s->uat->lock);
+	ret = agx_space_translate_locked(s, va, pa);
+	mutex_unlock(&s->uat->lock);
+	return ret;
 }
