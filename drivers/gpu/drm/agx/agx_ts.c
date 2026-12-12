@@ -50,11 +50,11 @@ int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 
 	}
 
 	mutex_lock(&adev->arena_lock);
-	if (adev->ts_next + range > AGX_TIMESTAMP_SIZE) {
-		ret = -ENOSPC;
+	ret = drm_mm_insert_node_generic(&adev->ts_space, &ts->node, range, AGX_UAT_PAGE, 0,
+					 DRM_MM_INSERT_BEST);
+	if (ret)
 		goto unlock;
-	}
-	ts->va = AGX_TIMESTAMP_BASE + adev->ts_next;
+	ts->va = AGX_TIMESTAMP_BASE + ts->node.start;
 	for_each_sgtable_dma_page(sgt, &it, first) {
 		if (first + mapped >= last)
 			break;
@@ -70,9 +70,9 @@ int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 
 	if (ret) {
 		if (mapped)
 			agx_space_unmap(&adev->fw_space, ts->va, mapped * AGX_UAT_PAGE);
+		drm_mm_remove_node(&ts->node);
 		goto unlock;
 	}
-	adev->ts_next += range;
 	mutex_unlock(&adev->arena_lock);
 	agx_ts_flush();
 
@@ -98,6 +98,7 @@ static void agx_ts_release(struct kref *ref)
 
 	mutex_lock(&adev->arena_lock);
 	agx_space_unmap(&adev->fw_space, ts->va, ts->size);
+	drm_mm_remove_node(&ts->node);
 	mutex_unlock(&adev->arena_lock);
 	agx_ts_flush();
 	drm_gem_object_put(ts->obj);

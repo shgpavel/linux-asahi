@@ -190,10 +190,12 @@ static int agx_ioctl_gem_bind_object(struct drm_device *drm, void *data, struct 
 	u32 id;
 	int ret;
 
-	if (a->vm_id || a->pad || a->flags != DRM_ASAHI_BIND_OBJECT_USAGE_TIMESTAMPS)
+	if (a->vm_id || a->pad)
 		return -EINVAL;
 	switch (a->op) {
 	case DRM_ASAHI_BIND_OBJECT_OP_BIND:
+		if (a->flags != DRM_ASAHI_BIND_OBJECT_USAGE_TIMESTAMPS)
+			return -EINVAL;
 		ret = agx_ts_bind(to_agx(drm), file, a->handle, a->offset, a->range, &ts);
 		if (ret)
 			return ret;
@@ -205,7 +207,8 @@ static int agx_ioctl_gem_bind_object(struct drm_device *drm, void *data, struct 
 		a->object_handle = id;
 		return 0;
 	case DRM_ASAHI_BIND_OBJECT_OP_UNBIND:
-		if (a->handle || a->offset || a->range)
+		if (a->handle || a->offset || a->range ||
+		    (a->flags && a->flags != DRM_ASAHI_BIND_OBJECT_USAGE_TIMESTAMPS))
 			return -EINVAL;
 		ts = xa_erase(&f->objects, a->object_handle);
 		if (!ts)

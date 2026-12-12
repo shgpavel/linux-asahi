@@ -74,6 +74,7 @@ struct agx_ts {
 	struct kref ref;
 	struct agx_device *adev;
 	struct drm_gem_object *obj;
+	struct drm_mm_node node;
 	u64 va;
 	u64 size;
 };
