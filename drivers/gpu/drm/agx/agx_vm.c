@@ -163,6 +163,27 @@ static void agx_vm_reserve_wanted(void *ctx)
 		agx_vm_put(vm);
 }
 
+int agx_vm_compute(struct agx_vm *vm)
+{
+	int id, ret;
+
+	if (vm->pool_id)
+		return 0;
+	id = agx_pool_id_get(vm->adev);
+	if (id < 0)
+		return id;
+	ret = agx_pool_init(vm->adev, &vm->pool, agx_vm_alloc, vm, id);
+	if (ret) {
+		agx_vm_unalloc(vm, AGX_POOL_DIRECTORY, AGX_POOL_BUFFERS - AGX_POOL_DIRECTORY +
+			       AGX_POOL_NR_BUFFERS * AGX_POOL_BUFFER_STRIDE);
+		agx_pool_id_put(vm->adev, id);
+		return ret;
+	}
+	agx_vm_flush(vm);
+	vm->pool_id = id;
+	return 0;
+}
+
 int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out)
 {
 	struct agx_rctx *c;
@@ -300,16 +321,9 @@ struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kern
 		return ERR_PTR(-ENOSPC);
 	}
 	vm->slot = slot;
-	ret = agx_pool_id_get(adev);
-	if (ret < 0) {
-		agx_vm_free(vm);
-		return ERR_PTR(ret);
-	}
-	vm->pool_id = ret;
 
 	ret = agx_space_new(&vm->uat, &vm->low, 0, AGX_UAT_TOP_LEVEL) ?:
 	      agx_space_new(&vm->uat, &vm->high, 0, AGX_UAT_TOP_LEVEL) ?:
-	      agx_pool_init(adev, &vm->pool, agx_vm_alloc, vm, vm->pool_id) ?:
 	      agx_vm_ttb(vm, true);
 	if (ret) {
 		agx_vm_free(vm);

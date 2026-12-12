@@ -1032,6 +1032,11 @@ static int agx_parse_compute(struct agx_queue *q, struct agx_file *f, const void
 	    c.sampler_count == U32_MAX)
 		return -EINVAL;
 
+	mutex_lock(&q->vm->lock);
+	ret = agx_vm_compute(q->vm);
+	mutex_unlock(&q->vm->lock);
+	if (ret)
+		return ret;
 	memset(a, 0, sizeof(*a));
 	a->lane = &q->lane;
 	a->pool = &q->vm->pool;
