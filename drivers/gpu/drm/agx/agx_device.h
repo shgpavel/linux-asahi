@@ -112,6 +112,8 @@ struct agx_device {
 	struct agx_rfw *rfw[64];
 	void *slot_table;
 	u64 subpipe_state[4];
+	void *subpipe[4];
+	struct debugfs_blob_wrapper subpipe_blob[4];
 	void *log_ring;
 	void *rx_state[AGX_NR_RX];
 	void *event_ring;
@@ -154,11 +156,15 @@ struct agx_device {
 	struct work_struct grow_work;
 	struct agx_grow_req grows[AGX_GROW_QUEUE];
 	struct work_struct recovery_work;
-	struct work_struct hang_work;
+	struct list_head quarantine;
+	struct list_head queues;
+	struct mutex queues_lock;
 	u32 reset_gen;
 	struct rw_semaphore publish_sem;
 	u32 recovery_culprit;
-	bool recovery_queued;
+	u64 recovery_event;
+	u64 recovery_handled;
+	bool recovery_forced;
 	u32 recoveries;
 	u32 grow_head;
 	u32 grow_tail;

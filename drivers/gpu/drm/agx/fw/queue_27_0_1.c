@@ -242,14 +242,20 @@ bool fw27_grow_request(const void *event, struct agx_grow_req *r)
 	return true;
 }
 
-bool fw27_recovery_event(const void *event, u32 *culprit)
+bool fw27_recovery_event(const void *event, u64 *count, u32 *culprit)
 {
 	const struct fw27_event *e = event;
 
 	if (le32_to_cpu(e->kind) != FW27_EVENT_RESTART)
 		return false;
+	*count = le32_to_cpu(e->arg[0]) | (u64)le32_to_cpu(e->arg[1]) << 32;
 	*culprit = le32_to_cpu(e->arg[2]);
 	return true;
+}
+
+bool fw27_recovery_host(const void *status_b)
+{
+	return le32_to_cpu(READ_ONCE(*(const __le32 *)(status_b + FW27_SB_RECOVERY_HOST)));
 }
 
 u64 fw27_recovery_count(const void *status_b)
@@ -298,4 +304,16 @@ u64 fw27_recovery_stop(u64 count)
 void fw27_recovery_rebuild(void *status_b)
 {
 	WRITE_ONCE(*(__le32 *)(status_b + FW27_SB_REBUILD), cpu_to_le32(1));
+}
+
+void fw27_recovery_clear(void *const *subpipe)
+{
+	memset(subpipe[0] + FW27_TA_RECORDS, 0, FW27_NR_SLOT_RECORDS * FW27_TA_RECORD);
+	memset(subpipe[0] + FW27_TA_PARTIAL, 0, FW27_TA_PROGRESS - FW27_TA_PARTIAL);
+	memset(subpipe[0] + FW27_TA_PROGRESS, 0, FW27_PROGRESS_SIZE);
+	memset(subpipe[1] + FW27_3D_RECORDS, 0, FW27_NR_SLOT_RECORDS * FW27_3D_RECORD);
+	memset(subpipe[1] + FW27_3D_PARTIAL, 0, FW27_3D_PROGRESS - FW27_3D_PARTIAL);
+	memset(subpipe[1] + FW27_3D_PROGRESS, 0, FW27_PROGRESS_SIZE);
+	memset(subpipe[2] + FW27_CDM_RECORDS, 0, FW27_NR_SLOT_RECORDS * FW27_CDM_RECORD);
+	memset(subpipe[2] + FW27_CDM_PROGRESS, 0, FW27_PROGRESS_SIZE);
 }

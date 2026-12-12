@@ -67,7 +67,9 @@ struct agx_queue {
 	u64 fence_context;
 	u64 seqno;
 	bool lost;
+	u32 lost_gen;
 	u32 gen;
+	struct list_head node;
 };
 
 struct agx_ts {

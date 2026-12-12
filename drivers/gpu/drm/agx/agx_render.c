@@ -1169,6 +1169,9 @@ void agx_render_report(struct agx_device *adev, const struct agx_rargs *a,
 			 "render %s %s: stamps fw %#x driver %#x, queue done %u read %u, channel %u/%u\n",
 			 names[s], what, st->fw_stamps[s], st->driver_stamps[s], st->done[s],
 			 st->read[s], st->channel_read[s], st->channel_done[s]);
+	dev_info(adev->dev, "render lanes TA %#llx event %u, fragment %#llx event %u, work %#llx, pool %u\n",
+		 a->lanes->ta.queue_va, a->lanes->ta.event, a->lanes->fragment.queue_va,
+		 a->lanes->fragment.event, t->work->va, c->id);
 	dev_info(adev->dev, "render notifier pending %u, scene %u, TVB counter %u, support count %u\n",
 		 st->pending, t->scene, agx_rd32(f->counter), agx_rd32(f->support_shared));
 	if (strcmp(what, "released")) {

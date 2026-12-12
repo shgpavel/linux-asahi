@@ -48,7 +48,21 @@ static inline struct fw27_le56 fw27_le56(u64 v)
 #define FW27_SB_RECOVERY_FAULT	0x50bc
 #define FW27_SB_RECOVERY_COUNT	0x5180
 #define FW27_SB_RECOVERY_STATE	0x5190
+#define FW27_SB_RECOVERY_HOST	0x51a0
 #define FW27_SB_REBUILD		0x51b4
+#define FW27_TA_RECORDS		0x4
+#define FW27_3D_RECORDS		0x8
+#define FW27_CDM_RECORDS	0x0
+#define FW27_NR_SLOT_RECORDS	16
+#define FW27_TA_RECORD		24
+#define FW27_3D_RECORD		48
+#define FW27_CDM_RECORD		32
+#define FW27_TA_PARTIAL		0x604
+#define FW27_TA_PROGRESS	0x614
+#define FW27_3D_PARTIAL		0xc08
+#define FW27_3D_PROGRESS	0xc40
+#define FW27_CDM_PROGRESS	0x808
+#define FW27_PROGRESS_SIZE	0x600
 #define FW27_STOP_MSG		0x86ULL
 
 #define FW27_MSG_INIT		0x81ULL
@@ -1043,7 +1057,8 @@ u32 fw27_rx_write(const void *state);
 void fw27_rx_consume(void *state, u32 read);
 u32 fw27_event_kind(const void *event);
 bool fw27_grow_request(const void *event, struct agx_grow_req *r);
-bool fw27_recovery_event(const void *event, u32 *culprit);
+bool fw27_recovery_event(const void *event, u64 *count, u32 *culprit);
+bool fw27_recovery_host(const void *status_b);
 u64 fw27_recovery_count(const void *status_b);
 u32 fw27_recovery_state(const void *status_b);
 void fw27_recovery_set_state(void *status_b, u32 state);
@@ -1052,6 +1067,7 @@ u32 fw27_recovery_fault(const void *status_b);
 bool fw27_recovery_victim(const void *status_b, u32 i, struct agx_victim *v);
 u64 fw27_recovery_stop(u64 count);
 void fw27_recovery_rebuild(void *status_b);
+void fw27_recovery_clear(void *const *subpipe);
 u32 fw27_notifier_pending(const void *notifier);
 int fw27_graph(const struct agx_board *board, const struct agx_graph_va *va, u32 entropy,
 	       const struct agx_graph_mem *mem);
