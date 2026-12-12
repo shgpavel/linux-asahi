@@ -292,6 +292,11 @@ static unsigned int fault_control = 3;
 module_param(fault_control, uint, 0444);
 MODULE_PARM_DESC(fault_control, "GPU fault control in init data region C: 3 soft faults (default, as macOS), 0 hard faults");
 
+bool fw27_soft_faults(void)
+{
+	return fault_control == 3;
+}
+
 static void fw27_region_c(struct fw27_region_c *c, const struct agx_board *board)
 {
 	memset(c, 0, sizeof(*c));

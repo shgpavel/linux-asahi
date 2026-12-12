@@ -51,6 +51,7 @@ static int agx_ioctl_get_params(struct drm_device *drm, void *data, struct drm_f
 		.max_commands_per_submission = AGX_DRM_COMMANDS,
 		.max_attachments = AGX_DRM_ATTACHMENTS,
 		.command_timestamp_frequency_hz = NSEC_PER_SEC,
+		.features = adev->fw->ops->soft_faults() ? DRM_ASAHI_FEATURE_SOFT_FAULTS : 0,
 	};
 
 	if (a->param_group || a->pad || !a->size)
