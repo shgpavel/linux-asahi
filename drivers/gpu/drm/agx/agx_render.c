@@ -39,8 +39,6 @@
 #define AGX_RP_TABLE		(AGX_RP_DIRECTORY + 0x408000ULL)
 #define AGX_RP_BUFFERS		(AGX_RP_TABLE + 0x18000ULL)
 #define AGX_RP_LANES		0x8000000ULL
-#define AGX_RP_LANES_STRIDE	0x800000ULL
-#define AGX_RP_SCRATCH		0x20000ULL
 #define AGX_RP_NR_LANES		32
 #define AGX_RDR_NR_BUFFERS	8
 #define AGX_RDR_BUFFER_STRIDE	0x208000
@@ -60,7 +58,8 @@
 #define AGX_CONTROL_MSG_MAX	0x40
 #define AGX_RDR_TA_RECORD	4
 #define AGX_RDR_FRAGMENT_RECORD	8
-#define AGX_RDR_FLAGS		(DRM_ASAHI_RENDER_PROCESS_EMPTY_TILES | DRM_ASAHI_RENDER_DBIAS_IS_INT)
+#define AGX_RDR_FLAGS		(DRM_ASAHI_RENDER_PROCESS_EMPTY_TILES | DRM_ASAHI_RENDER_DBIAS_IS_INT | \
+				 DRM_ASAHI_RENDER_VDM_BARRIER_FRAGMENT)
 #define AGX_RDR_USC_BASE	BIT_ULL(40)
 #define AGX_RDR_BIND		0xffff800000000000ULL
 #define AGX_RDR_TA_GATE		0xa900400020ULL
@@ -604,11 +603,10 @@ void agx_rlanes_unmap(struct agx_rlanes *l)
 
 	if (!c->free)
 		return;
-	c->free(c->alloc_ctx, l->meta_va, AGX_META_SIZE);
-	if (l->scratch_backed)
-		c->free(c->alloc_ctx, l->scratch_va, l->scratch_backed);
+	c->free(c->alloc_ctx, l->meta_va, AGX_META_SIZE * AGX_RENDER_WORKS);
+	c->free(c->alloc_ctx, l->scratch_va, AGX_RP_LANES_STRIDE - AGX_RP_SCRATCH);
 	l->meta = NULL;
-	l->scratch_backed = 0;
+	bitmap_zero(l->scratch_backed, AGX_RDR_SCRATCH_PAGES);
 }
 
 int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,
@@ -640,7 +638,8 @@ int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rc
 		agx_lane_retire(adev, &l->ta);
 		return ret;
 	}
-	ret = c->alloc(c->alloc_ctx, l->meta_va, AGX_META_SIZE, AGX_PROT_GPU_SHARED_RW, &l->meta);
+	ret = c->alloc(c->alloc_ctx, l->meta_va, AGX_META_SIZE * AGX_RENDER_WORKS,
+		       AGX_PROT_GPU_SHARED_RW, &l->meta);
 	if (ret) {
 		agx_lane_retire(adev, &l->ta);
 		agx_lane_retire(adev, &l->fragment);
@@ -743,36 +742,61 @@ int agx_render_validate(const struct drm_asahi_cmd_render *c, u64 *scratch)
 	return 0;
 }
 
-int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratch)
+static int agx_rlanes_back(struct agx_rlanes *l, u64 off, u64 size)
 {
 	struct agx_rctx *c = l->rctx;
+	unsigned long page = off / AGX_UAT_PAGE, end = (off + size) / AGX_UAT_PAGE, next;
+	bool grown = false;
+	int ret;
+
+	while (page < end) {
+		page = find_next_zero_bit(l->scratch_backed, end, page);
+		if (page >= end)
+			break;
+		next = find_next_bit(l->scratch_backed, end, page);
+		ret = c->alloc(c->alloc_ctx, l->scratch_va + page * AGX_UAT_PAGE,
+			       (next - page) * AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW, NULL);
+		if (ret)
+			return ret;
+		bitmap_set(l->scratch_backed, page, next - page);
+		page = next;
+		grown = true;
+	}
+	if (grown)
+		agx_rdr_flush(c->context);
+	return 0;
+}
+
+int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratch, bool exclusive)
+{
+	unsigned int i;
 	int ret;
 
 	scratch = ALIGN(scratch, AGX_UAT_PAGE);
-	if (scratch <= l->scratch_backed)
-		return 0;
-	ret = c->alloc(c->alloc_ctx, l->scratch_va + l->scratch_backed, scratch - l->scratch_backed,
-		       AGX_PROT_GPU_SHARED_RW, NULL);
-	if (ret)
-		return ret;
-	l->scratch_backed = scratch;
-	agx_rdr_flush(c->context);
+	if (exclusive)
+		return agx_rlanes_back(l, 0, scratch);
+	for (i = 0; i < AGX_RENDER_WORKS; i++) {
+		ret = agx_rlanes_back(l, i * AGX_RDR_SCRATCH_HALF, scratch);
+		if (ret)
+			return ret;
+	}
 	return 0;
 }
 
 static void agx_render_job(struct agx_render *j, const struct drm_asahi_cmd_render *c,
-			   const struct agx_rlanes *l, u32 scene)
+			   const struct agx_rlanes *l, u32 scene, u32 slot, bool exclusive)
 {
 	u32 uw = c->utile_width_px, uh = c->utile_height_px, samples = c->samples;
 	u32 layers = c->layers;
-	u64 tilemap, tpc, meta = l->meta_va;
+	u64 tilemap, tpc, meta = l->meta_va + (u64)slot * AGX_META_SIZE;
+	u64 scratch = l->scratch_va + (exclusive ? 0 : (u64)slot * AGX_RDR_SCRATCH_HALF);
 
 	agx_render_geometry(c, &tilemap, &tpc);
 	memset(j, 0, sizeof(*j));
 	j->context_base = AGX_CONTEXT_BASE;
 	j->encoder = c->vdm_ctrl_stream_base;
-	j->tilemap = l->scratch_va;
-	j->tpc = l->scratch_va + tilemap;
+	j->tilemap = scratch;
+	j->tpc = scratch + tilemap;
 	j->layermeta = meta;
 	j->heapmeta = meta + (layers > 1 ? AGX_META_LAYERED : 0);
 	j->deflake[0] = meta + AGX_META_DEFLAKE1;
@@ -907,15 +931,17 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 	struct agx_rlanes *l = a->lanes;
 	struct agx_rctx *c = l->rctx;
 	struct agx_rfw *f = adev->rfw[c->id];
-	struct agx_rwork *w = &l->work[l->next_work % AGX_RENDER_WORKS];
-	u32 n = l->published, entries[2][2], count[2] = {}, s, k;
+	u32 slot = l->next_work % AGX_RENDER_WORKS;
+	struct agx_rwork *w = &l->work[slot];
+	void *meta = l->meta + slot * AGX_META_SIZE;
+	u32 n = l->published, entries[2][4], count[2] = {}, s, k;
 	u64 shared_va = w->va + AGX_RW_PRIVATE;
 	struct agx_render_hw hw;
 	struct agx_render job;
 	int ret;
 
 	mutex_lock(&adev->render_lock);
-	agx_render_job(&job, &a->cmd, l, c->next_scene % AGX_NR_SCENES);
+	agx_render_job(&job, &a->cmd, l, c->next_scene % AGX_NR_SCENES, slot, a->exclusive);
 	agx_render_hw(adev, a, w, &job, n, &hw);
 	ret = ops->render_check(&job, &hw);
 	if (ret)
@@ -931,12 +957,26 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 		}
 	}
 
-	memset(l->meta, 0, AGX_META_SIZE);
-	agx_wr64(l->meta + AGX_META_AUX + AGX_RDR_AUX_INIT_AT, AGX_RDR_AUX_INIT);
+	memset(meta, 0, AGX_META_SIZE);
+	agx_wr64(meta + AGX_META_AUX + AGX_RDR_AUX_INIT_AT, AGX_RDR_AUX_INIT);
 	ops->ta_work(w->work + AGX_RW_TA, &job, &hw);
 	ops->fragment_work(w->work + AGX_RW_FRAGMENT, &job, &hw);
 	ops->ta_microsequence(w->work + AGX_RW_TA_MSQ, &hw);
 	ops->fragment_microsequence(w->work + AGX_RW_FRAGMENT_MSQ, &hw);
+	for (s = 0; s < 2; s++) {
+		const struct agx_stage_va *st = s ? &hw.fragment : &hw.ta;
+		u32 base = s ? AGX_RW_FRAGMENT_PRELUDE : AGX_RW_TA_PRELUDE;
+
+		for (k = 0; k < a->nr_deps[s]; k++) {
+			struct agx_wait wait = a->deps[s][k];
+			u32 item = base + (k + 1) * adev->fw->sizes->item;
+
+			wait.stamp_self = st->stamp;
+			wait.uuid = st->uuid;
+			ops->dependency(w->work + item, &wait);
+			entries[s][count[s]++] = item;
+		}
+	}
 	if (!c->initialized) {
 		ops->ta_prelude(w->work + AGX_RW_TA_PRELUDE, &hw, c->blocks);
 		entries[0][count[0]++] = AGX_RW_TA_PRELUDE;
@@ -998,6 +1038,8 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 	}
 	dsb(sy);
 	w->used = true;
+	l->fragment.last = hw.fragment.stamp;
+	l->fragment.waitable = true;
 	l->next_work++;
 	l->published++;
 	c->next_scene++;
@@ -1175,7 +1217,7 @@ void agx_render_report(struct agx_device *adev, const struct agx_rargs *a,
 	dev_info(adev->dev, "render notifier pending %u, scene %u, TVB counter %u, support count %u\n",
 		 st->pending, t->scene, agx_rd32(f->counter), agx_rd32(f->support_shared));
 	if (strcmp(what, "released") && (strcmp(what, "timed out") || agx_dump_on_timeout)) {
-		const void *meta = a->lanes->meta;
+		const void *meta = a->lanes->meta + (t->work - a->lanes->work) * AGX_META_SIZE;
 
 		print_hex_dump(KERN_INFO, "agx notifier: ", DUMP_PREFIX_OFFSET, 16, 4,
 			       t->work->work + AGX_RW_NOTIFIER, 0xa0, false);
@@ -1325,8 +1367,9 @@ int agx_render(struct agx_device *adev)
 	}
 	a.lanes = &adev->rdr->lanes;
 	a.cmd = h->cmd;
+	a.exclusive = true;
 	ret = agx_render_validate(&a.cmd, &scratch) ?:
-	      agx_rlanes_reserve(adev, a.lanes, scratch);
+	      agx_rlanes_reserve(adev, a.lanes, scratch, true);
 	if (ret)
 		goto out;
 	for (run = 0; run < AGX_RDR_RUNS; run++) {

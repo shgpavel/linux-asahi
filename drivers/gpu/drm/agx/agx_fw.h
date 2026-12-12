@@ -6,6 +6,7 @@
 
 #include "agx_board.h"
 #include "agx_job.h"
+#include "agx_lane.h"
 
 #define AGX_NR_PRIORITIES	4
 #define AGX_NR_STAGES		3
@@ -145,15 +146,6 @@ struct agx_queue_va {
 	u32 priority;
 	bool compute;
 	bool preempt;
-};
-
-struct agx_wait {
-	u64 stamp;
-	u32 value;
-	u32 event;
-	u32 stamp_self;
-	u32 uuid;
-	u32 kind;
 };
 
 struct agx_channel_kick {

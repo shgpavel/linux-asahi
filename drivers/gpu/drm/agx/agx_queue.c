@@ -5,6 +5,7 @@
 #include <linux/seq_file.h>
 #include <linux/device.h>
 #include <linux/dma-fence.h>
+#include <linux/dma-fence-array.h>
 #include <linux/dma-fence-chain.h>
 #include <linux/iopoll.h>
 #include <linux/jiffies.h>
@@ -49,6 +50,10 @@ MODULE_PARM_DESC(job_timeout_ms, "job timeout in ms for queues created afterward
 bool agx_dump_on_timeout;
 module_param_named(dump_on_timeout, agx_dump_on_timeout, bool, 0644);
 MODULE_PARM_DESC(dump_on_timeout, "dump firmware and work state when a job times out (default off)");
+
+static unsigned int queue_depth = 2;
+module_param(queue_depth, uint, 0644);
+MODULE_PARM_DESC(queue_depth, "jobs in flight per queue for queues created afterwards (2 default, at most 2)");
 
 static bool hang_recovery = true;
 module_param(hang_recovery, bool, 0644);
@@ -636,6 +641,30 @@ void agx_uapi_kick(struct agx_device *adev)
 		mod_delayed_work(adev->done_wq, &adev->done_work, 0);
 }
 
+static void agx_job_deps(struct agx_job *job)
+{
+	struct agx_queue *q = job->q;
+	struct agx_wait w;
+
+	if (!job->render) {
+		job->args.nr_deps = 0;
+		if (job->barrier[0] != DRM_ASAHI_BARRIER_NONE && q->rlanes &&
+		    agx_lane_target(&q->rlanes->fragment, 1, &w))
+			job->args.deps[job->args.nr_deps++] = w;
+		return;
+	}
+	job->rargs.nr_deps[0] = 0;
+	job->rargs.nr_deps[1] = 0;
+	if (job->barrier[0] != DRM_ASAHI_BARRIER_NONE &&
+	    agx_lane_target(&q->rlanes->fragment, 0, &w)) {
+		int s = job->rargs.cmd.flags & DRM_ASAHI_RENDER_VDM_BARRIER_FRAGMENT ? 1 : 0;
+
+		job->rargs.deps[s][job->rargs.nr_deps[s]++] = w;
+	}
+	if (job->barrier[1] != DRM_ASAHI_BARRIER_NONE && agx_lane_target(&q->lane, 1, &w))
+		job->rargs.deps[0][job->rargs.nr_deps[0]++] = w;
+}
+
 static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 {
 	struct agx_job *job = container_of(sj, struct agx_job, base);
@@ -652,6 +681,7 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 		error = -ECANCELED;
 	down_read(&adev->publish_sem);
 	if (!error) {
+		agx_job_deps(job);
 		if (job->render) {
 			ret = agx_render_publish(adev, &job->rargs, &job->rticket);
 		} else {
@@ -780,7 +810,7 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
 		.ops = &agx_sched_ops,
 		.submit_wq = adev->submit_wq,
 		.num_rqs = DRM_SCHED_PRIORITY_COUNT,
-		.credit_limit = 1,
+		.credit_limit = clamp(READ_ONCE(queue_depth), 1U, min(AGX_QUEUE_WORKS, AGX_RENDER_WORKS)),
 		.timeout = msecs_to_jiffies(READ_ONCE(job_timeout_ms)),
 		.name = "agx-compute",
 		.dev = adev->dev,
@@ -887,6 +917,7 @@ static void agx_queue_release(struct kref *ref)
 		dma_fence_wait(q->last, false);
 		dma_fence_put(q->last);
 	}
+
 	drm_sched_fini(&q->sched);
 	destroyed = agx_queue_destroy_contexts(adev, q);
 	if (q->rlanes) {
@@ -937,6 +968,7 @@ struct agx_cmd {
 	struct agx_rargs rargs;
 	struct agx_ts *ts[4];
 	bool render;
+	u16 barrier[2];
 };
 
 static int agx_parse_time(struct agx_file *f, const struct drm_asahi_timestamp *t,
@@ -1002,7 +1034,7 @@ static int agx_parse_compute(struct agx_queue *q, struct agx_file *f, const void
 	return ret;
 }
 
-static int agx_queue_render(struct agx_queue *q, u64 scratch)
+static int agx_queue_render(struct agx_queue *q, u64 scratch, bool exclusive)
 {
 	struct agx_device *adev = q->adev;
 	struct agx_vm *vm = q->vm;
@@ -1032,7 +1064,7 @@ static int agx_queue_render(struct agx_queue *q, u64 scratch)
 		}
 		q->rlanes = l;
 	}
-	ret = agx_rlanes_reserve(adev, q->rlanes, scratch);
+	ret = agx_rlanes_reserve(adev, q->rlanes, scratch, exclusive);
 	if (!ret) {
 		agx_rctx_shrink(adev, c, &vm->busy, READ_ONCE(vm->idle_since));
 		agx_rctx_reserve(adev, c);
@@ -1070,7 +1102,8 @@ static int agx_parse_render(struct agx_queue *q, struct agx_file *f, const void 
 		if (ret)
 			return ret;
 	}
-	ret = agx_queue_render(q, scratch);
+	a->exclusive = scratch > AGX_RDR_SCRATCH_HALF;
+	ret = agx_queue_render(q, scratch, a->exclusive);
 	if (ret)
 		return ret;
 	a->lanes = q->rlanes;
@@ -1099,6 +1132,8 @@ static int agx_parse(struct agx_queue *q, struct agx_file *f, const void *cmds, 
 			if (*n == AGX_MAX_COMMANDS)
 				return -EINVAL;
 			ret = agx_parse_compute(q, f, h + 1, payload, &out[*n]);
+			out[*n].barrier[0] = h->vdm_barrier;
+			out[*n].barrier[1] = h->cdm_barrier;
 			(*n)++;
 			if (ret)
 				return ret;
@@ -1106,13 +1141,17 @@ static int agx_parse(struct agx_queue *q, struct agx_file *f, const void *cmds, 
 		case DRM_ASAHI_SET_VERTEX_ATTACHMENTS:
 		case DRM_ASAHI_SET_FRAGMENT_ATTACHMENTS:
 		case DRM_ASAHI_SET_COMPUTE_ATTACHMENTS:
-			if (payload % sizeof(struct drm_asahi_attachment))
+			if (payload % sizeof(struct drm_asahi_attachment) ||
+			    h->vdm_barrier != DRM_ASAHI_BARRIER_NONE ||
+			    h->cdm_barrier != DRM_ASAHI_BARRIER_NONE)
 				return -EINVAL;
 			break;
 		case DRM_ASAHI_CMD_RENDER:
 			if (*n == AGX_MAX_COMMANDS)
 				return -EINVAL;
 			ret = agx_parse_render(q, f, h + 1, payload, &out[*n]);
+			out[*n].barrier[0] = h->vdm_barrier;
+			out[*n].barrier[1] = h->cdm_barrier;
 			(*n)++;
 			if (ret)
 				return ret;
@@ -1143,11 +1182,52 @@ static void agx_out_syncs_put(struct agx_out_sync *o, u32 n)
 	kfree(o);
 }
 
+static void agx_free_unpushed(struct agx_job *job)
+{
+	struct agx_queue *q = job->q;
+	unsigned int k;
+
+	for (k = 0; k < ARRAY_SIZE(job->ts); k++)
+		agx_ts_put(job->ts[k]);
+	kfree(job->done);
+	kfree(job);
+	kref_put(&q->mem, agx_queue_free);
+}
+
+static int agx_check_barriers(const struct agx_cmd *args, unsigned int n)
+{
+	unsigned int i, k, seen[2] = {};
+
+	for (i = 0; i < n; i++) {
+		for (k = 0; k < 2; k++)
+			if (args[i].barrier[k] != DRM_ASAHI_BARRIER_NONE &&
+			    args[i].barrier[k] > seen[k])
+				return -EINVAL;
+		seen[args[i].render ? 0 : 1]++;
+	}
+	return 0;
+}
+
+static struct dma_fence *agx_submit_fence(struct agx_job **jobs, unsigned int n,
+					  struct dma_fence_array *array, struct dma_fence **fences)
+{
+	unsigned int i;
+
+	if (n == 1)
+		return dma_fence_get(&jobs[0]->base.s_fence->finished);
+	for (i = 0; i < n; i++)
+		fences[i] = dma_fence_get(&jobs[i]->base.s_fence->finished);
+	dma_fence_array_init(array, n, fences, dma_fence_context_alloc(1), 1);
+	return &array->base;
+}
+
 int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
 		     const void *syncs, u32 in, u32 out)
 {
 	const struct drm_asahi_sync *s = syncs;
 	struct agx_job *jobs[AGX_MAX_COMMANDS] = {};
+	struct dma_fence_array *array = NULL;
+	struct dma_fence **fences = NULL;
 	struct agx_cmd *args;
 	struct agx_out_sync *o;
 	struct dma_fence *last = NULL;
@@ -1200,7 +1280,9 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 			ret = -ENOMEM;
 			goto out_jobs;
 		}
-		ret = drm_sched_job_init(&jobs[i]->base, &q->entity, 1, q, file->client_id);
+		ret = drm_sched_job_init(&jobs[i]->base, &q->entity,
+					 args[i].render && args[i].rargs.exclusive ?
+					 q->sched.credit_limit : 1, q, file->client_id);
 		if (ret) {
 			kfree(jobs[i]->done);
 			kfree(jobs[i]);
@@ -1211,6 +1293,8 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 		jobs[i]->q = q;
 		kref_get(&q->mem);
 		jobs[i]->render = args[i].render;
+		jobs[i]->barrier[0] = args[i].barrier[0];
+		jobs[i]->barrier[1] = args[i].barrier[1];
 		if (args[i].render)
 			jobs[i]->rargs = args[i].rargs;
 		else
@@ -1226,16 +1310,28 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 		if (ret)
 			goto out_jobs;
 	}
+	ret = agx_check_barriers(args, n);
+	if (ret)
+		goto out_jobs;
+	if (n > 1) {
+		fences = kmalloc_array(n, sizeof(*fences), GFP_KERNEL);
+		array = dma_fence_array_alloc(n);
+		if (!fences || !array) {
+			ret = -ENOMEM;
+			goto out_jobs;
+		}
+	}
 
 	mutex_lock(&q->submit_lock);
 	for (i = 0; i < n; i++) {
 		atomic_inc(&q->vm->busy);
 		jobs[i]->counted = true;
 		drm_sched_job_arm(&jobs[i]->base);
-		if (i == n - 1)
-			last = dma_fence_get(&jobs[i]->base.s_fence->finished);
 		drm_sched_entity_push_job(&jobs[i]->base);
 	}
+	last = agx_submit_fence(jobs, n, array, fences);
+	array = NULL;
+	fences = NULL;
 	if (q->last)
 		dma_fence_put(q->last);
 	q->last = dma_fence_get(last);
@@ -1259,13 +1355,11 @@ out_jobs:
 		if (!jobs[i])
 			continue;
 		drm_sched_job_cleanup(&jobs[i]->base);
-		for (k = 0; k < ARRAY_SIZE(jobs[i]->ts); k++)
-			agx_ts_put(jobs[i]->ts[k]);
-		kfree(jobs[i]->done);
-		kfree(jobs[i]);
-		kref_put(&q->mem, agx_queue_free);
+		agx_free_unpushed(jobs[i]);
 	}
 out_syncs:
+	kfree(fences);
+	kfree(array);
 	agx_out_syncs_put(o, out);
 	o = NULL;
 out_args:

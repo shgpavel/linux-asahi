@@ -213,6 +213,8 @@ enum drm_asahi_feature {
 	 * userspace can speculate memory accesses more aggressively.
 	 */
 	DRM_ASAHI_FEATURE_SOFT_FAULTS = (1UL) << 0,
+
+	DRM_ASAHI_FEATURE_FRAGMENT_BARRIER = (1UL) << 29,
 };
 
 /**
@@ -802,6 +804,8 @@ enum drm_asahi_render_flags {
 	 * so we match that here for efficiency.
 	 */
 	DRM_ASAHI_RENDER_DBIAS_IS_INT = (1U << 18),
+
+	DRM_ASAHI_RENDER_VDM_BARRIER_FRAGMENT = (1U << 29),
 };
 
 /**

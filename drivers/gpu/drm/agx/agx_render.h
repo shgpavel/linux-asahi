@@ -10,6 +10,10 @@
 #include "agx_lane.h"
 
 #define AGX_RENDER_WORKS	2
+#define AGX_RP_LANES_STRIDE	0x800000ULL
+#define AGX_RP_SCRATCH		0x28000ULL
+#define AGX_RDR_SCRATCH_PAGES	((AGX_RP_LANES_STRIDE - AGX_RP_SCRATCH) / 0x4000)
+#define AGX_RDR_SCRATCH_HALF	(((AGX_RP_LANES_STRIDE - AGX_RP_SCRATCH) / AGX_RENDER_WORKS) & ~0x3fffULL)
 #define AGX_FIRST_POOL_ID	3
 #define AGX_LAST_POOL_ID	59
 #define AGX_NR_POOL_IDS		(AGX_LAST_POOL_ID + 1)
@@ -58,7 +62,7 @@ struct agx_rlanes {
 	void *meta;
 	u64 meta_va;
 	u64 scratch_va;
-	u64 scratch_backed;
+	DECLARE_BITMAP(scratch_backed, AGX_RDR_SCRATCH_PAGES);
 	u32 heads[2];
 	u32 published;
 	u32 next_work;
@@ -67,8 +71,11 @@ struct agx_rlanes {
 
 struct agx_rargs {
 	struct agx_rlanes *lanes;
+	bool exclusive;
 	struct drm_asahi_cmd_render cmd;
 	u64 times[4];
+	struct agx_wait deps[2][2];
+	u32 nr_deps[2];
 };
 
 struct agx_rticket {
@@ -102,7 +109,7 @@ int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rc
 void agx_rlanes_unmap(struct agx_rlanes *l);
 void agx_rlanes_retire(struct agx_device *adev, struct agx_rlanes *l);
 int agx_render_validate(const struct drm_asahi_cmd_render *cmd, u64 *scratch);
-int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratch);
+int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratch, bool exclusive);
 int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struct agx_rticket *t);
 bool agx_render_released(struct agx_device *adev, const struct agx_rargs *a,
 			 const struct agx_rticket *t, struct agx_rstate *s);

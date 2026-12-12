@@ -30,6 +30,7 @@
 #define AGX_WORK_TIME_START	0x1700
 #define AGX_WORK_TIME_END	0x1708
 #define AGX_WORK_THRESHOLD	0x1800
+#define AGX_WORK_DEPS		0x1900
 #define AGX_WORK_SHARED		0x4000
 #define AGX_WORK_USER_TIME	0x40
 #define AGX_LANE_JOBS		0x100
@@ -190,6 +191,8 @@ int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 ev
 		return ret;
 	l->event = event;
 	l->published = 0;
+	l->head = 0;
+	l->waitable = false;
 	l->uuid = uuid;
 	l->compute = compute;
 	l->owned = owner;
@@ -205,7 +208,22 @@ int agx_lane_reset(struct agx_device *adev, struct agx_lane *l)
 	memset(l->ring, 0, AGX_LANE_RING_ENTRIES * sizeof(u64));
 	memset(l->stats, 0, AGX_UAT_PAGE);
 	l->published = 0;
+	l->head = 0;
+	l->waitable = false;
 	return agx_lane_write(adev, l);
+}
+
+bool agx_lane_target(const struct agx_lane *l, u32 kind, struct agx_wait *w)
+{
+	if (!l->waitable || agx_stamp_reached(agx_rd32(l->pointers + AGX_LANE_STAMP), l->last))
+		return false;
+	*w = (struct agx_wait) {
+		.stamp = l->pointers_va + AGX_LANE_STAMP,
+		.value = l->last,
+		.event = l->event,
+		.kind = kind,
+	};
+	return true;
 }
 
 int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc alloc, void *ctx,
@@ -379,7 +397,7 @@ int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 		.stage = AGX_STAGE_COMPUTE,
 		.first = !l->published,
 	};
-	u32 slot, epoch, count;
+	u32 slot, epoch, count, i;
 	int ret;
 
 	mutex_lock(&adev->cdm_lock);
@@ -391,9 +409,9 @@ int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 		goto out;
 	}
 	count = adev->cdm_count + 1;
-	slot = l->published % AGX_LANE_RING_ENTRIES;
+	slot = l->head;
 	t->stamp = (l->published + 1) * AGX_STAMP_STEP;
-	t->head = (slot + 1) % AGX_LANE_RING_ENTRIES;
+	t->head = (slot + a->nr_deps + 1) % AGX_LANE_RING_ENTRIES;
 	t->epoch = (epoch + 1) % AGX_CHANNEL_ENTRIES;
 	ret = agx_cdm_encode(adev, a, count, t->stamp);
 	if (ret)
@@ -402,6 +420,16 @@ int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 	kick.tag = count;
 	kick.head = t->head;
 	agx_wr32(a->pool->shared_state, ++a->pool->submitted);
+	for (i = 0; i < a->nr_deps; i++) {
+		struct agx_wait wait = a->deps[i];
+		u64 item = AGX_WORK_DEPS + i * adev->fw->sizes->item;
+
+		wait.stamp_self = t->stamp;
+		wait.uuid = count;
+		ops->dependency(a->work->work + item, &wait);
+		agx_wr64(l->ring + slot * sizeof(u64), a->work->work_va + item);
+		slot = (slot + 1) % AGX_LANE_RING_ENTRIES;
+	}
 	agx_wr64(l->ring + slot * sizeof(u64), a->work->work_va);
 	ops->queue_write(l->pointers, t->head);
 	ops->channel_msg(adev->work_ring[AGX_LANE_CHANNEL] + epoch * adev->fw->sizes->channel_msg,
@@ -415,6 +443,9 @@ int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 	writel(t->epoch, adev->sgx + tail);
 	dsb(sy);
 	l->published++;
+	l->head = t->head;
+	l->last = t->stamp;
+	l->waitable = true;
 	adev->cdm_count = count;
 	adev->cdm_epoch++;
 	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL,
