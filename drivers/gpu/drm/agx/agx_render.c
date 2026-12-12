@@ -15,6 +15,7 @@
 #include "agx_device.h"
 #include "agx_payload.h"
 #include "agx_render.h"
+#include "agx_uapi.h"
 #include "agx_uat.h"
 
 #define AGX_H			0xfffffc2000000000ULL
@@ -28,6 +29,8 @@
 #define AGX_RDR_WORKS_MAX	0x8000
 #define AGX_RDR_ALIAS		0x7210000000ULL
 #define AGX_RDR_ALIAS_STRIDE	0x8000
+
+static_assert(AGX_CLIENT_BASE + AGX_CLIENT_SLOTS * AGX_CLIENT_STRIDE <= AGX_RDR_ALIAS);
 #define AGX_RDR_TVB		(AGX_H + 0x220000000ULL)
 #define AGX_RDR_TVB_STRIDE	0x40000
 #define AGX_RDR_SUPPORT		(AGX_H + 0x230000000ULL)
@@ -442,7 +445,7 @@ int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space 
 	c->blocks = clamp_t(unsigned int, tvb_blocks, AGX_TVB_BLOCKS, AGX_TVB_LOW_BLOCKS);
 	c->backed = c->blocks;
 	c->initial_blocks = c->blocks;
-	c->max_blocks = min3(tvb_max_blocks, (u32)AGX_TVB_FW_BLOCKS,
+	c->max_blocks = min3(tvb_max_blocks, (u32)AGX_TVB_FW_BLOCKS - 1,
 			     (u32)(AGX_TVB_LOW_BLOCKS + (end - private - AGX_RENDER_PRIVATE_SIZE) /
 						   AGX_TVB_BLOCK_STRIDE));
 	c->max_blocks = max(c->max_blocks, c->blocks);

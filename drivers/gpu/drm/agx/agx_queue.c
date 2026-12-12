@@ -847,8 +847,11 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
 		u64 va;
 
 		mutex_lock(&vm->lock);
-		ret = agx_vm_client(vm, &va) ?:
-		      agx_work_init(adev, &q->work[i], agx_vm_alloc, vm, va);
+		ret = agx_vm_client(vm, &va);
+		if (!ret) {
+			q->work[i].save_va = va;
+			ret = agx_work_init(adev, &q->work[i], agx_vm_alloc, vm, va);
+		}
 		mutex_unlock(&vm->lock);
 	}
 	if (!ret)
@@ -875,6 +878,11 @@ err:
 	for (i = 0; i < AGX_QUEUE_WORKS; i++)
 		if (q->work[i].work)
 			agx_work_retire(adev, &q->work[i]);
+	mutex_lock(&vm->lock);
+	for (i = 0; i < AGX_QUEUE_WORKS; i++)
+		if (q->work[i].save_va)
+			agx_vm_client_put(vm, q->work[i].save_va);
+	mutex_unlock(&vm->lock);
 	mutex_lock(&adev->arena_lock);
 	clear_bit(event, &adev->queue_events);
 	mutex_unlock(&adev->arena_lock);
@@ -947,6 +955,10 @@ static void agx_queue_release(struct kref *ref)
 			agx_work_retire(adev, &q->work[i]);
 		if (q->rlanes)
 			agx_rlanes_retire(adev, q->rlanes);
+		mutex_lock(&q->vm->lock);
+		for (i = 0; i < AGX_QUEUE_WORKS; i++)
+			agx_vm_client_put(q->vm, q->work[i].save_va);
+		mutex_unlock(&q->vm->lock);
 	} else {
 		dev_warn(adev->dev, "queue %u's firmware contexts were not destroyed; its storage stays unused\n",
 			 q->event);

@@ -22,6 +22,7 @@
 #define AGX_QUEUE_EVENTS	32
 #define AGX_CLIENT_BASE		0x7200000000ULL
 #define AGX_CLIENT_STRIDE	0x40000
+#define AGX_CLIENT_SLOTS	1024
 #define AGX_VM_KERNEL_MIN	0x60000000ULL
 
 struct agx_device;
@@ -43,7 +44,7 @@ struct agx_vm {
 	u64 kernel_start;
 	u64 kernel_end;
 	u32 slot;
-	u32 clients;
+	DECLARE_BITMAP(clients, AGX_CLIENT_SLOTS);
 	atomic_t busy;
 	wait_queue_head_t idle;
 	struct work_struct topup;
@@ -115,6 +116,7 @@ void agx_vm_put(struct agx_vm *vm);
 int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle, u64 offset,
 		u64 range, u64 addr);
 int agx_vm_client(struct agx_vm *vm, u64 *va);
+void agx_vm_client_put(struct agx_vm *vm, u64 va);
 int agx_vm_alloc(void *ctx, u64 va, size_t size, u64 prot, void **cpu);
 int agx_vm_unalloc(void *ctx, u64 va, size_t size);
 int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out);

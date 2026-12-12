@@ -200,10 +200,19 @@ int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out)
 
 int agx_vm_client(struct agx_vm *vm, u64 *va)
 {
-	if (AGX_CLIENT_BASE + (u64)(vm->clients + 1) * AGX_CLIENT_STRIDE > AGX_POOL_END)
+	unsigned long slot = find_first_zero_bit(vm->clients, AGX_CLIENT_SLOTS);
+
+	if (slot >= AGX_CLIENT_SLOTS)
 		return -ENOSPC;
-	*va = AGX_CLIENT_BASE + (u64)vm->clients++ * AGX_CLIENT_STRIDE;
+	set_bit(slot, vm->clients);
+	*va = AGX_CLIENT_BASE + (u64)slot * AGX_CLIENT_STRIDE;
 	return 0;
+}
+
+void agx_vm_client_put(struct agx_vm *vm, u64 va)
+{
+	agx_vm_unalloc(vm, va, AGX_CLIENT_STRIDE);
+	clear_bit((va - AGX_CLIENT_BASE) / AGX_CLIENT_STRIDE, vm->clients);
 }
 
 static int agx_vm_ttb(struct agx_vm *vm, bool on)
