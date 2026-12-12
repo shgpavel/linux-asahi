@@ -244,6 +244,7 @@ struct agx_fw_ops {
 	bool (*recovery_victim)(const void *status_b, u32 i, struct agx_victim *v);
 	u64 (*recovery_stop)(u64 count);
 	void (*recovery_rebuild)(void *status_b);
+	bool (*soft_faults)(void);
 	void (*recovery_clear)(void *const *subpipe);
 	u32 (*notifier_pending)(const void *notifier);
 	int (*graph)(const struct agx_board *board, const struct agx_graph_va *va,

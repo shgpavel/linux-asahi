@@ -1067,6 +1067,7 @@ u32 fw27_recovery_fault(const void *status_b);
 bool fw27_recovery_victim(const void *status_b, u32 i, struct agx_victim *v);
 u64 fw27_recovery_stop(u64 count);
 void fw27_recovery_rebuild(void *status_b);
+bool fw27_soft_faults(void);
 void fw27_recovery_clear(void *const *subpipe);
 u32 fw27_notifier_pending(const void *notifier);
 int fw27_graph(const struct agx_board *board, const struct agx_graph_va *va, u32 entropy,
