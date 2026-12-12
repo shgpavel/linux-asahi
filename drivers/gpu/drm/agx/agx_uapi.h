@@ -52,6 +52,7 @@ struct agx_vm {
 
 struct agx_queue {
 	struct kref ref;
+	struct kref mem;
 	struct agx_device *adev;
 	struct agx_vm *vm;
 	struct agx_lane lane;
@@ -63,7 +64,6 @@ struct agx_queue {
 	struct drm_sched_entity entity;
 	struct mutex submit_lock;
 	struct dma_fence *last;
-	spinlock_t fence_lock;
 	u64 fence_context;
 	u64 seqno;
 	bool lost;

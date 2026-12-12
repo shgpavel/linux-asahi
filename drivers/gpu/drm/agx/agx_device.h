@@ -154,6 +154,7 @@ struct agx_device {
 	unsigned long queue_events;
 	u32 next_uuid;
 	spinlock_t flight_lock;
+	spinlock_t fence_lock;
 	struct list_head flight;
 	struct delayed_work done_work;
 	struct workqueue_struct *done_wq;
