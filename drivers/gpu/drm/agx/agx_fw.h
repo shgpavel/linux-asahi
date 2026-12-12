@@ -234,7 +234,8 @@ struct agx_fw_ops {
 	void (*rx_consume)(void *state, u32 read);
 	u32 (*event_kind)(const void *event);
 	bool (*grow_request)(const void *event, struct agx_grow_req *r);
-	bool (*recovery_event)(const void *event, u32 *culprit);
+	bool (*recovery_event)(const void *event, u64 *count, u32 *culprit);
+	bool (*recovery_host)(const void *status_b);
 	u64 (*recovery_count)(const void *status_b);
 	u32 (*recovery_state)(const void *status_b);
 	void (*recovery_set_state)(void *status_b, u32 state);
@@ -243,6 +244,7 @@ struct agx_fw_ops {
 	bool (*recovery_victim)(const void *status_b, u32 i, struct agx_victim *v);
 	u64 (*recovery_stop)(u64 count);
 	void (*recovery_rebuild)(void *status_b);
+	void (*recovery_clear)(void *const *subpipe);
 	u32 (*notifier_pending)(const void *notifier);
 	int (*graph)(const struct agx_board *board, const struct agx_graph_va *va,
 		     u32 entropy, const struct agx_graph_mem *mem);

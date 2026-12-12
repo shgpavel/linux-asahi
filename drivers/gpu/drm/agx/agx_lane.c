@@ -147,17 +147,33 @@ int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 eve
 	return agx_lane_setup(adev, l, uuid, event, true, NULL, -AGX_STAMP_STEP);
 }
 
-int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event, bool compute,
-		   const struct agx_lane *owner, u32 stamp)
+static int agx_lane_write(struct agx_device *adev, struct agx_lane *l)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
 	struct agx_queue_va q = {
-		.uuid = uuid,
+		.uuid = l->uuid,
 		.priority = AGX_LANE_PRIORITY,
-		.compute = compute,
-		.preempt = !compute || compute_preempt,
+		.compute = l->compute,
+		.preempt = !l->compute || compute_preempt,
+		.pointers = l->pointers_va,
+		.ring = l->ring_va,
+		.jobs = l->shared_va + AGX_LANE_JOBS,
+		.context = l->shared_va + AGX_LANE_CONTEXT,
+		.private = l->queue_va + adev->fw->sizes->queue,
 	};
-	u64 shared;
+
+	ops->queue_pointers(l->pointers, AGX_LANE_RING_ENTRIES, 0);
+	if (!l->owned) {
+		ops->queue_jobs(l->pointers + AGX_LANE_JOBS, q.jobs);
+		ops->queue_context(l->pointers + AGX_LANE_CONTEXT);
+	}
+	agx_wr32(l->pointers + AGX_LANE_STAMP, l->stamp0);
+	return ops->queue(l->queue, &q);
+}
+
+int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event, bool compute,
+		   const struct agx_lane *owner, u32 stamp)
+{
 	int ret;
 
 	if (adev->fw->sizes->queue_jobs > AGX_LANE_CONTEXT - AGX_LANE_JOBS)
@@ -174,20 +190,22 @@ int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 ev
 		return ret;
 	l->event = event;
 	l->published = 0;
-	shared = owner ? owner->pointers_va : l->pointers_va;
-	q.pointers = l->pointers_va;
-	q.ring = l->ring_va;
-	q.jobs = shared + AGX_LANE_JOBS;
-	q.context = shared + AGX_LANE_CONTEXT;
-	q.private = l->queue_va + adev->fw->sizes->queue;
+	l->uuid = uuid;
+	l->compute = compute;
+	l->owned = owner;
+	l->shared_va = owner ? owner->pointers_va : l->pointers_va;
+	l->stamp0 = stamp;
+	return agx_lane_write(adev, l);
+}
 
-	ops->queue_pointers(l->pointers, AGX_LANE_RING_ENTRIES, 0);
-	if (!owner) {
-		ops->queue_jobs(l->pointers + AGX_LANE_JOBS, q.jobs);
-		ops->queue_context(l->pointers + AGX_LANE_CONTEXT);
-	}
-	agx_wr32(l->pointers + AGX_LANE_STAMP, stamp);
-	return ops->queue(l->queue, &q);
+int agx_lane_reset(struct agx_device *adev, struct agx_lane *l)
+{
+	memset(l->queue, 0, AGX_UAT_PAGE);
+	memset(l->pointers, 0, AGX_UAT_PAGE);
+	memset(l->ring, 0, AGX_LANE_RING_ENTRIES * sizeof(u64));
+	memset(l->stats, 0, AGX_UAT_PAGE);
+	l->published = 0;
+	return agx_lane_write(adev, l);
 }
 
 int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc alloc, void *ctx,

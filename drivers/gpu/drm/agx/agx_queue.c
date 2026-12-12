@@ -33,6 +33,14 @@
 #define AGX_RECOVERY_STOP_MS	2000
 #define AGX_RECOVERY_DONE_MS	2000
 #define AGX_RECOVERY_SHOWN	8
+#define AGX_RECOVERY_ROUNDS	3
+
+struct agx_quarantined {
+	struct list_head node;
+	struct agx_lane lane;
+	struct agx_work work[AGX_QUEUE_WORKS];
+	struct agx_rlanes *rlanes;
+};
 
 static unsigned int job_timeout_ms = 10000;
 module_param(job_timeout_ms, uint, 0644);
@@ -159,7 +167,6 @@ static ssize_t agx_recovery_write(struct file *file, const char __user *ubuf, si
 				  loff_t *pos)
 {
 	struct agx_device *adev = ((struct seq_file *)file->private_data)->private;
-	const struct agx_fw_ops *ops = adev->fw->ops;
 	char buf[16] = {};
 	int ret = 0;
 
@@ -172,14 +179,11 @@ static ssize_t agx_recovery_write(struct file *file, const char __user *ubuf, si
 		agx_drain_rx(adev);
 		spin_unlock(&adev->flight_lock);
 		agx_render_trace(adev);
-	} else if (!strncmp(buf, "stop", 4)) {
-		ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL,
-					       ops->recovery_stop(ops->recovery_count(adev->status_b)),
-					       NULL, false);
-	} else if (buf[0] == '2' || buf[0] == '0') {
-		ops->recovery_set_state(adev->status_b, buf[0] == '2' ? AGX_RECOVERY_RESUME :
-								  AGX_RECOVERY_RUNNING);
-		wmb();
+	} else if (!strncmp(buf, "reset", 5)) {
+		spin_lock(&adev->flight_lock);
+		adev->recovery_forced = true;
+		spin_unlock(&adev->flight_lock);
+		queue_work(system_highpri_wq, &adev->recovery_work);
 	} else {
 		ret = -EINVAL;
 	}
@@ -212,13 +216,12 @@ static bool agx_drain_events(struct agx_device *adev)
 		u32 kind = ops->event_kind(event);
 		struct agx_grow_req r;
 		u32 culprit;
+		u64 count;
 
-		if (ops->recovery_event(event, &culprit)) {
-			if (!adev->recovery_queued) {
-				adev->recovery_queued = true;
-				adev->recovery_culprit = culprit;
-				queue_work(system_highpri_wq, &adev->recovery_work);
-			}
+		if (ops->recovery_event(event, &count, &culprit)) {
+			adev->recovery_event = max(adev->recovery_event, count + 1);
+			adev->recovery_culprit = culprit;
+			queue_work(system_highpri_wq, &adev->recovery_work);
 		} else if (ops->grow_request(event, &r)) {
 			if (adev->grow_tail - adev->grow_head < AGX_GROW_QUEUE) {
 				adev->grows[adev->grow_tail++ % AGX_GROW_QUEUE] = r;
@@ -288,11 +291,8 @@ static void agx_grow_work(struct work_struct *work)
 		}
 		r = adev->grows[adev->grow_head++ % AGX_GROW_QUEUE];
 		spin_unlock(&adev->flight_lock);
-		if (agx_render_grow(adev, &r)) {
-			dev_err(adev->dev, "cannot answer the tiler growth request; the GPU stays down until reboot\n");
-			WRITE_ONCE(adev->wedged, true);
-			agx_uapi_kick(adev);
-		}
+		if (agx_render_grow(adev, &r))
+			dev_err(adev->dev, "cannot answer a tiler growth request; the render will time out\n");
 	}
 }
 
@@ -406,142 +406,219 @@ static int agx_recovery_wait(struct agx_device *adev, u32 state, unsigned int ms
 	       (READ_ONCE(adev->crashed) ? -EIO : 0);
 }
 
-static void agx_recovery_work(struct work_struct *work)
-{
-	struct agx_device *adev = container_of(work, struct agx_device, recovery_work);
-	const struct agx_fw_ops *ops = adev->fw->ops;
-	unsigned int failed = 0, guilty_jobs = 0;
-	struct agx_job *job, *tmp;
-	u32 reason, culprit, fault;
-	int ret;
-
-	down_write(&adev->publish_sem);
-	ret = agx_recovery_wait(adev, AGX_RECOVERY_STOPPED, AGX_RECOVERY_STOP_MS);
-	spin_lock(&adev->flight_lock);
-	culprit = adev->recovery_culprit;
-	reason = ops->recovery_reason(adev->status_b);
-	fault = ops->recovery_fault(adev->status_b);
-	if (!ret) {
-		bool any_guilty = false;
-
-		agx_show_victims(adev);
-		list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
-			bool guilty;
-
-			if (agx_job_released(adev, job))
-				agx_job_finish(job, 0);
-			else if (agx_job_victim(adev, job, culprit, &guilty))
-				any_guilty |= guilty;
-		}
-		list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
-			bool guilty;
-
-			if (!agx_job_victim(adev, job, culprit, &guilty))
-				continue;
-			guilty |= !any_guilty;
-			dev_info(adev->dev, "recovery: %s job of queue %u (VM slot %u, stamp %#x)%s\n",
-				 job->render ? "render" : "compute", job->q->event, job->q->vm->slot,
-				 job->render ? job->rticket.stamps[1] : job->ticket.stamp,
-				 guilty ? ", guilty" : "");
-			job->q->lost = true;
-			guilty_jobs += guilty;
-			agx_job_finish(job, !guilty ? -ECANCELED :
-					    reason == AGX_RECOVERY_TIMEOUT ? -ETIMEDOUT : -EIO);
-			failed++;
-		}
-	}
-	spin_unlock(&adev->flight_lock);
-	if (!ret) {
-		ops->recovery_set_state(adev->status_b, AGX_RECOVERY_RESUME);
-		wmb();
-		ret = agx_recovery_wait(adev, AGX_RECOVERY_RECOVERED, AGX_RECOVERY_DONE_MS);
-	}
-	spin_lock(&adev->flight_lock);
-	adev->recovery_queued = false;
-	spin_unlock(&adev->flight_lock);
-	if (!ret) {
-		ops->recovery_set_state(adev->status_b, AGX_RECOVERY_RUNNING);
-		wmb();
-		adev->recoveries++;
-		dev_warn(adev->dev,
-			 "GPU recovered (%s, culprit event slot %d, fault record %#x, %u jobs failed, %u guilty, recovery %u)\n",
-			 reason == AGX_RECOVERY_FAULT ? "page fault" :
-			 reason == AGX_RECOVERY_TIMEOUT ? "timeout" : "other",
-			 (int)culprit, fault, failed, guilty_jobs, adev->recoveries);
-	} else {
-		dev_err(adev->dev, "GPU recovery failed (%d, state %u, reason %u); the GPU stays down until reboot\n",
-			ret, ops->recovery_state(adev->status_b), reason);
-		WRITE_ONCE(adev->wedged, true);
-	}
-	up_write(&adev->publish_sem);
-	agx_uapi_kick(adev);
-}
-
-static bool agx_hang_pending(struct agx_device *adev)
+static struct agx_job *agx_first_hung(struct agx_device *adev)
 {
 	struct agx_job *job;
 
 	list_for_each_entry(job, &adev->flight, flight)
 		if (job->hung)
-			return true;
-	return false;
+			return job;
+	return NULL;
 }
 
-static void agx_hang_work(struct work_struct *work)
+static bool agx_hang_pending(struct agx_device *adev)
 {
-	struct agx_device *adev = container_of(work, struct agx_device, hang_work);
-	const struct agx_fw_ops *ops = adev->fw->ops;
-	unsigned int failed = 0;
-	struct agx_job *job, *tmp;
-	u64 count, now;
-	bool pending;
-	int ret;
+	return agx_first_hung(adev);
+}
 
-	down_write(&adev->publish_sem);
-	spin_lock(&adev->flight_lock);
-	pending = agx_hang_pending(adev);
-	spin_unlock(&adev->flight_lock);
-	if (!pending || READ_ONCE(adev->wedged) || READ_ONCE(adev->crashed)) {
-		up_write(&adev->publish_sem);
-		return;
+static void agx_fail_victims(struct agx_device *adev, u32 culprit, u32 reason,
+			     unsigned int *failed, unsigned int *guilty_jobs)
+{
+	struct agx_job *job, *tmp, *hung = agx_first_hung(adev);
+	bool any_guilty = false;
+
+	agx_show_victims(adev);
+	list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
+		bool guilty;
+
+		if (agx_job_released(adev, job))
+			agx_job_finish(job, 0);
+		else if (agx_job_victim(adev, job, culprit, &guilty))
+			any_guilty |= guilty || job == hung;
 	}
-	count = ops->recovery_count(adev->status_b);
-	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL, ops->recovery_stop(count), NULL,
-				       false) ?:
-	      read_poll_timeout(ops->recovery_count, now, now != count, 50,
-				AGX_RECOVERY_STOP_MS * USEC_PER_MSEC, false, adev->status_b) ?:
-	      agx_recovery_wait(adev, AGX_RECOVERY_STOPPED, AGX_RECOVERY_STOP_MS);
-	spin_lock(&adev->flight_lock);
-	if (!ret) {
-		WRITE_ONCE(adev->reset_gen, adev->reset_gen + 1);
-		list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
-			if (agx_job_released(adev, job)) {
-				agx_job_finish(job, 0);
-				continue;
-			}
-			agx_job_finish(job, job->hung ? -ETIMEDOUT : -ECANCELED);
-			failed++;
+	list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
+		bool guilty;
+
+		if (!agx_job_victim(adev, job, culprit, &guilty))
+			continue;
+		guilty |= job == hung || !any_guilty;
+		dev_info(adev->dev, "recovery: %s job of queue %u (VM slot %u, stamp %#x)%s\n",
+			 job->render ? "render" : "compute", job->q->event, job->q->vm->slot,
+			 job->render ? job->rticket.stamps[1] : job->ticket.stamp,
+			 guilty ? ", guilty" : "");
+		job->q->lost = true;
+		job->q->lost_gen = adev->reset_gen;
+		*guilty_jobs += guilty;
+		agx_job_finish(job, !guilty ? -ECANCELED :
+				    job == hung || reason == AGX_RECOVERY_TIMEOUT ? -ETIMEDOUT : -EIO);
+		(*failed)++;
+	}
+}
+
+static void agx_fail_all(struct agx_device *adev, unsigned int *failed)
+{
+	struct agx_job *job, *tmp, *hung = agx_first_hung(adev);
+
+	WRITE_ONCE(adev->reset_gen, adev->reset_gen + 1);
+	list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
+		if (agx_job_released(adev, job)) {
+			agx_job_finish(job, 0);
+			continue;
+		}
+		agx_job_finish(job, job == hung ? -ETIMEDOUT : -ECANCELED);
+		(*failed)++;
+	}
+}
+
+static void agx_release_quarantine(struct agx_device *adev)
+{
+	struct agx_quarantined *e, *tmp;
+	LIST_HEAD(list);
+	unsigned int i;
+
+	mutex_lock(&adev->arena_lock);
+	list_splice_init(&adev->quarantine, &list);
+	mutex_unlock(&adev->arena_lock);
+	list_for_each_entry_safe(e, tmp, &list, node) {
+		agx_lane_retire(adev, &e->lane);
+		for (i = 0; i < AGX_QUEUE_WORKS; i++)
+			agx_work_retire(adev, &e->work[i]);
+		if (e->rlanes)
+			agx_rlanes_retire(adev, e->rlanes);
+		kfree(e->rlanes);
+		kfree(e);
+	}
+}
+
+static void agx_reset_lanes(struct agx_device *adev)
+{
+	struct agx_quarantined *e;
+	struct agx_queue *q;
+
+	mutex_lock(&adev->arena_lock);
+	list_for_each_entry(e, &adev->quarantine, node) {
+		agx_lane_reset(adev, &e->lane);
+		if (e->rlanes) {
+			agx_lane_reset(adev, &e->rlanes->ta);
+			agx_lane_reset(adev, &e->rlanes->fragment);
 		}
 	}
+	mutex_unlock(&adev->arena_lock);
+
+	mutex_lock(&adev->queues_lock);
+	list_for_each_entry(q, &adev->queues, node) {
+		mutex_lock(&q->vm->lock);
+		agx_lane_reset(adev, &q->lane);
+		if (q->rlanes) {
+			agx_lane_reset(adev, &q->rlanes->ta);
+			agx_lane_reset(adev, &q->rlanes->fragment);
+		}
+		mutex_unlock(&q->vm->lock);
+	}
+	mutex_unlock(&adev->queues_lock);
+}
+
+static int agx_stop(struct agx_device *adev, bool *took)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	u64 event, count, now;
+	bool hang, forced;
+
+	*took = false;
+	spin_lock(&adev->flight_lock);
+	event = adev->recovery_event;
+	adev->recovery_event = 0;
+	hang = agx_hang_pending(adev);
+	forced = adev->recovery_forced;
+	adev->recovery_forced = false;
+	spin_unlock(&adev->flight_lock);
+
+	if (ops->recovery_state(adev->status_b) == AGX_RECOVERY_STOPPED)
+		return 0;
+	if (event && event > adev->recovery_handled)
+		return agx_recovery_wait(adev, AGX_RECOVERY_STOPPED, AGX_RECOVERY_STOP_MS);
+	if (!hang && !forced)
+		return -EAGAIN;
+	*took = true;
+	count = ops->recovery_count(adev->status_b);
+	return apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL, ops->recovery_stop(count), NULL,
+					false) ?:
+	       read_poll_timeout(ops->recovery_count, now, now != count, 50,
+				 AGX_RECOVERY_STOP_MS * USEC_PER_MSEC, false, adev->status_b) ?:
+	       agx_recovery_wait(adev, AGX_RECOVERY_STOPPED, AGX_RECOVERY_STOP_MS);
+}
+
+static int agx_recover_once(struct agx_device *adev)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	unsigned int failed = 0, guilty_jobs = 0;
+	u32 reason, culprit, fault;
+	bool took, host;
+	int ret;
+
+	ret = agx_stop(adev, &took);
+	if (ret == -EAGAIN)
+		return ret;
+	host = !ret && ops->recovery_host(adev->status_b);
+	reason = ops->recovery_reason(adev->status_b);
+	fault = ops->recovery_fault(adev->status_b);
+	spin_lock(&adev->flight_lock);
+	culprit = adev->recovery_culprit;
+	adev->recovery_culprit = U32_MAX;
+	if (!ret && host)
+		agx_fail_all(adev, &failed);
+	else if (!ret)
+		agx_fail_victims(adev, culprit, reason, &failed, &guilty_jobs);
 	spin_unlock(&adev->flight_lock);
 	if (!ret) {
-		ops->recovery_rebuild(adev->status_b);
+		adev->recovery_handled = ops->recovery_count(adev->status_b);
+		if (host) {
+			agx_reset_lanes(adev);
+			ops->recovery_clear(adev->subpipe);
+			ops->recovery_rebuild(adev->status_b);
+		}
 		wmb();
 		ops->recovery_set_state(adev->status_b, AGX_RECOVERY_RESUME);
 		wmb();
 		ret = agx_recovery_wait(adev, AGX_RECOVERY_RECOVERED, AGX_RECOVERY_DONE_MS);
 	}
-	if (!ret) {
-		ops->recovery_set_state(adev->status_b, AGX_RECOVERY_RUNNING);
-		wmb();
-		adev->recoveries++;
-		dev_warn(adev->dev, "GPU reset after a hang (%u jobs failed, every queue retired, recovery %u)\n",
+	if (ret) {
+		dev_err(adev->dev, "GPU recovery failed (%d, %s stop, count %llu, state %u); the GPU stays down until reboot\n",
+			ret, took ? "host" : "firmware", ops->recovery_count(adev->status_b),
+			ops->recovery_state(adev->status_b));
+		return ret;
+	}
+	ops->recovery_set_state(adev->status_b, AGX_RECOVERY_RUNNING);
+	wmb();
+	adev->recoveries++;
+	if (host) {
+		agx_release_quarantine(adev);
+		dev_warn(adev->dev, "GPU reset (%u jobs failed, every queue retired, recovery %u)\n",
 			 failed, adev->recoveries);
 	} else {
-		dev_err(adev->dev, "GPU reset after a hang failed (%d, count %llu, state %u); the GPU stays down until reboot\n",
-			ret, ops->recovery_count(adev->status_b), ops->recovery_state(adev->status_b));
-		WRITE_ONCE(adev->wedged, true);
+		dev_warn(adev->dev,
+			 "GPU recovered (%s, culprit event slot %d, fault record %#x, %u jobs failed, %u guilty, recovery %u)\n",
+			 reason == AGX_RECOVERY_FAULT ? "page fault" :
+			 reason == AGX_RECOVERY_TIMEOUT ? "timeout" : "other",
+			 (int)culprit, fault, failed, guilty_jobs, adev->recoveries);
 	}
+	return 0;
+}
+
+static void agx_recovery_work(struct work_struct *work)
+{
+	struct agx_device *adev = container_of(work, struct agx_device, recovery_work);
+	unsigned int round;
+	int ret = 0;
+
+	down_write(&adev->publish_sem);
+	for (round = 0; round < AGX_RECOVERY_ROUNDS && !ret; round++) {
+		if (READ_ONCE(adev->wedged) || READ_ONCE(adev->crashed))
+			break;
+		ret = agx_recover_once(adev);
+	}
+	if (ret && ret != -EAGAIN)
+		WRITE_ONCE(adev->wedged, true);
 	up_write(&adev->publish_sem);
 	agx_uapi_kick(adev);
 }
@@ -619,7 +696,7 @@ static enum drm_gpu_sched_stat agx_timedout_job(struct drm_sched_job *sj)
 			agx_rx_report(adev);
 			if (hang_recovery) {
 				job->hung = true;
-				queue_work(system_highpri_wq, &adev->hang_work);
+				queue_work(system_highpri_wq, &adev->recovery_work);
 			} else {
 				dev_err(adev->dev, "%s job timed out; the GPU stays down until reboot\n",
 					job->render ? "render" : "compute");
@@ -714,6 +791,9 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
 	q->fence_context = dma_fence_context_alloc(1);
 	kref_get(&vm->ref);
 	q->vm = vm;
+	mutex_lock(&adev->queues_lock);
+	list_add_tail(&q->node, &adev->queues);
+	mutex_unlock(&adev->queues_lock);
 	return q;
 
 err:
@@ -751,6 +831,9 @@ static void agx_queue_release(struct kref *ref)
 	struct agx_device *adev = q->adev;
 	bool destroyed;
 
+	mutex_lock(&adev->queues_lock);
+	list_del(&q->node);
+	mutex_unlock(&adev->queues_lock);
 	drm_sched_entity_destroy(&q->entity);
 	if (q->last) {
 		dma_fence_wait(q->last, false);
@@ -763,8 +846,19 @@ static void agx_queue_release(struct kref *ref)
 		agx_rlanes_unmap(q->rlanes);
 		mutex_unlock(&q->vm->lock);
 	}
-	if (destroyed && agx_queue_lost(q)) {
-		dev_info(adev->dev, "queue %u lost work in a GPU recovery; its storage stays unused\n",
+	if (destroyed && q->lost && q->lost_gen == READ_ONCE(adev->reset_gen)) {
+		struct agx_quarantined *e = kzalloc(sizeof(*e), GFP_KERNEL);
+
+		if (e) {
+			e->lane = q->lane;
+			memcpy(e->work, q->work, sizeof(e->work));
+			e->rlanes = q->rlanes;
+			q->rlanes = NULL;
+			mutex_lock(&adev->arena_lock);
+			list_add(&e->node, &adev->quarantine);
+			mutex_unlock(&adev->arena_lock);
+		}
+		dev_info(adev->dev, "queue %u lost work in a GPU recovery; its storage waits for the next reset\n",
 			 q->event);
 	} else if (destroyed) {
 		unsigned int i;
@@ -1137,6 +1231,8 @@ out_args:
 
 int agx_uapi_queues_init(struct agx_device *adev)
 {
+	unsigned int i;
+
 	spin_lock_init(&adev->flight_lock);
 	INIT_LIST_HEAD(&adev->flight);
 	INIT_DELAYED_WORK(&adev->done_work, agx_done_work);
@@ -1145,7 +1241,10 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	adev->grow_wq = alloc_ordered_workqueue("agx-grow", WQ_HIGHPRI);
 	INIT_WORK(&adev->grow_work, agx_grow_work);
 	INIT_WORK(&adev->recovery_work, agx_recovery_work);
-	INIT_WORK(&adev->hang_work, agx_hang_work);
+	INIT_LIST_HEAD(&adev->quarantine);
+	INIT_LIST_HEAD(&adev->queues);
+	mutex_init(&adev->queues_lock);
+	adev->recovery_culprit = U32_MAX;
 	init_rwsem(&adev->publish_sem);
 	if (!adev->submit_wq || !adev->done_wq || !adev->grow_wq)
 		return -ENOMEM;
@@ -1158,6 +1257,14 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	adev->status_blob.data = adev->status_b;
 	adev->status_blob.size = adev->fw->sizes->status_b;
 	debugfs_create_blob("status_b", 0400, adev->debugfs, &adev->status_blob);
+	for (i = 0; i < ARRAY_SIZE(adev->subpipe); i++) {
+		char name[16];
+
+		snprintf(name, sizeof(name), "subpipe%u", i);
+		adev->subpipe_blob[i].data = adev->subpipe[i];
+		adev->subpipe_blob[i].size = 0x8000;
+		debugfs_create_blob(name, 0400, adev->debugfs, &adev->subpipe_blob[i]);
+	}
 	adev->log_blob.data = adev->log_ring;
 	adev->log_blob.size = AGX_LOG_RING_SIZE;
 	debugfs_create_blob("log", 0400, adev->debugfs, &adev->log_blob);

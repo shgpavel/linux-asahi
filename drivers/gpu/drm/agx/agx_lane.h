@@ -40,6 +40,11 @@ struct agx_lane {
 	u64 stats_va;
 	u32 event;
 	u32 published;
+	u64 shared_va;
+	u32 uuid;
+	u32 stamp0;
+	bool compute;
+	bool owned;
 };
 
 struct agx_work {
@@ -92,6 +97,7 @@ struct agx_cdm_state {
 };
 
 int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event);
+int agx_lane_reset(struct agx_device *adev, struct agx_lane *l);
 int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event, bool compute,
 		   const struct agx_lane *owner, u32 stamp);
 void agx_lane_retire(struct agx_device *adev, const struct agx_lane *l);

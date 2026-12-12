@@ -334,6 +334,7 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 		if (ret)
 			return ret;
 		adev->subpipe_state[i] = va->stats[i];
+		adev->subpipe[i] = stats[i];
 	}
 	for (i = 0; i < AGX_NR_WORK_CHANNELS; i++) {
 		ret = agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &adev->work_ring[i],
