@@ -398,6 +398,8 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 						GFP_KERNEL);
 		dev_info(adev->dev, "firmware KTrace mask %#x\n", fw_trace);
 	}
+	adev->power = mem.power;
+	adev->power_blob.size = s->power;
 	adev->status_a = mem.status_a;
 	adev->status_b = mem.status_b;
 	adev->control_ring = mem.control_ring;

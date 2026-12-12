@@ -1314,6 +1314,8 @@ int agx_uapi_queues_init(struct agx_device *adev)
 		adev->subpipe_blob[i].size = 0x8000;
 		debugfs_create_blob(name, 0400, adev->debugfs, &adev->subpipe_blob[i]);
 	}
+	adev->power_blob.data = adev->power;
+	debugfs_create_blob("power", 0400, adev->debugfs, &adev->power_blob);
 	adev->log_blob.data = adev->log_ring;
 	adev->log_blob.size = AGX_LOG_RING_SIZE;
 	debugfs_create_blob("log", 0400, adev->debugfs, &adev->log_blob);
