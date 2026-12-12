@@ -34,7 +34,7 @@ int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 
 	obj = drm_gem_object_lookup(file, handle);
 	if (!obj)
 		return -ENOENT;
-	if (offset + range > obj->size) {
+	if (drm_gem_is_imported(obj) || offset + range > obj->size) {
 		ret = -EINVAL;
 		goto put;
 	}

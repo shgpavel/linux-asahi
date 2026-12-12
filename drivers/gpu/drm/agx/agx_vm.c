@@ -488,7 +488,8 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 		ret = -ENOENT;
 		goto out;
 	}
-	if ((single ? offset + AGX_UAT_PAGE : offset + range) > obj->size ||
+	if (drm_gem_is_imported(obj) ||
+	    (single ? offset + AGX_UAT_PAGE : offset + range) > obj->size ||
 	    offset + range < offset) {
 		drm_gem_object_put(obj);
 		ret = -EINVAL;
