@@ -758,6 +758,11 @@ static void agx_queue_release(struct kref *ref)
 	}
 	drm_sched_fini(&q->sched);
 	destroyed = agx_queue_destroy_contexts(adev, q);
+	if (q->rlanes) {
+		mutex_lock(&q->vm->lock);
+		agx_rlanes_unmap(q->rlanes);
+		mutex_unlock(&q->vm->lock);
+	}
 	if (destroyed && agx_queue_lost(q)) {
 		dev_info(adev->dev, "queue %u lost work in a GPU recovery; its storage stays unused\n",
 			 q->event);
