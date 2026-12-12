@@ -179,6 +179,8 @@ struct agx_device {
 	struct dentry *debugfs;
 	struct debugfs_blob_wrapper status_blob;
 	struct debugfs_blob_wrapper log_blob;
+	struct debugfs_blob_wrapper power_blob;
+	void *power;
 	struct delayed_work boot_work;
 	enum agx_stop stop;
 	bool crashed;
