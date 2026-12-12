@@ -598,6 +598,19 @@ void agx_rlanes_retire(struct agx_device *adev, struct agx_rlanes *l)
 	mutex_unlock(&adev->arena_lock);
 }
 
+void agx_rlanes_unmap(struct agx_rlanes *l)
+{
+	struct agx_rctx *c = l->rctx;
+
+	if (!c->free)
+		return;
+	c->free(c->alloc_ctx, l->meta_va, AGX_META_SIZE);
+	if (l->scratch_backed)
+		c->free(c->alloc_ctx, l->scratch_va, l->scratch_backed);
+	l->meta = NULL;
+	l->scratch_backed = 0;
+}
+
 int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,
 		    u32 uuid_ta, u32 uuid_fragment)
 {
@@ -618,12 +631,21 @@ int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rc
 	l->meta_va = window;
 	l->scratch_va = window + AGX_RP_SCRATCH;
 	ret = agx_lane_setup(adev, &l->ta, uuid_ta, AGX_LANE_EVENT_TA(index), false, NULL,
-			     AGX_RDR_TA_STAMP - AGX_STAMP_STEP) ?:
-	      agx_lane_setup(adev, &l->fragment, uuid_fragment, AGX_LANE_EVENT_FRAGMENT(index),
-			     false, &l->ta, AGX_RDR_FRAGMENT_STAMP - AGX_STAMP_STEP) ?:
-	      c->alloc(c->alloc_ctx, l->meta_va, AGX_META_SIZE, AGX_PROT_GPU_SHARED_RW, &l->meta);
+			     AGX_RDR_TA_STAMP - AGX_STAMP_STEP);
 	if (ret)
 		return ret;
+	ret = agx_lane_setup(adev, &l->fragment, uuid_fragment, AGX_LANE_EVENT_FRAGMENT(index),
+			     false, &l->ta, AGX_RDR_FRAGMENT_STAMP - AGX_STAMP_STEP);
+	if (ret) {
+		agx_lane_retire(adev, &l->ta);
+		return ret;
+	}
+	ret = c->alloc(c->alloc_ctx, l->meta_va, AGX_META_SIZE, AGX_PROT_GPU_SHARED_RW, &l->meta);
+	if (ret) {
+		agx_lane_retire(adev, &l->ta);
+		agx_lane_retire(adev, &l->fragment);
+		return ret;
+	}
 
 	mutex_lock(&adev->arena_lock);
 	reuse = list_first_entry_or_null(&adev->free_rworks, struct agx_rwork_store, node);

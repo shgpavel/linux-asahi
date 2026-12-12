@@ -99,6 +99,7 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r);
 void agx_render_trace(struct agx_device *adev);
 int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,
 		    u32 uuid_ta, u32 uuid_fragment);
+void agx_rlanes_unmap(struct agx_rlanes *l);
 void agx_rlanes_retire(struct agx_device *adev, struct agx_rlanes *l);
 int agx_render_validate(const struct drm_asahi_cmd_render *cmd, u64 *scratch);
 int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratch);
