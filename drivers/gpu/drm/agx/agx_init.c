@@ -506,6 +506,7 @@ int agx_init(struct agx_device *adev)
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(AGX_DMA_BITS));
 	if (ret)
 		return ret;
+	mutex_init(&adev->uat.lock);
 	adev->uat.alloc = agx_table_alloc;
 	adev->uat.ctx = adev;
 	for (i = 0; i < AGX_NR_ARENAS; i++)
