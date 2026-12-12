@@ -91,19 +91,21 @@ int agx_vm_unalloc(void *ctx, u64 va, size_t size)
 {
 	struct agx_vm *vm = ctx;
 	struct agx_alloc *a, *at;
-	bool freed = false;
+	LIST_HEAD(gone);
 
 	list_for_each_entry_safe(a, at, &vm->allocs, node) {
 		if (a->va < va || a->va + a->size > va + size)
 			continue;
 		agx_space_unmap(&vm->low, a->va, a->size);
-		list_del(&a->node);
+		list_move(&a->node, &gone);
+	}
+	if (list_empty(&gone))
+		return 0;
+	agx_vm_flush(vm);
+	list_for_each_entry_safe(a, at, &gone, node) {
 		dma_free_coherent(vm->adev->dev, a->size, a->cpu, a->dma);
 		kfree(a);
-		freed = true;
 	}
-	if (freed)
-		agx_vm_flush(vm);
 	return 0;
 }
 
@@ -331,6 +333,7 @@ static int agx_vm_clear(struct agx_vm *vm, u64 addr, u64 end)
 {
 	struct agx_mapping *m, *mt, *spare;
 	bool overlap = false;
+	LIST_HEAD(gone);
 	int ret;
 
 	list_for_each_entry(m, &vm->maps, node)
@@ -340,7 +343,6 @@ static int agx_vm_clear(struct agx_vm *vm, u64 addr, u64 end)
 	spare = kzalloc(sizeof(*spare), GFP_KERNEL);
 	if (!spare)
 		return -ENOMEM;
-	wait_event(vm->idle, !atomic_read(&vm->busy));
 
 	list_for_each_entry_safe(m, mt, &vm->maps, node) {
 		u64 m_end = m->va + m->size;
@@ -365,15 +367,17 @@ static int agx_vm_clear(struct agx_vm *vm, u64 addr, u64 end)
 			m->va = end;
 			m->size = m_end - end;
 		} else {
-			list_del(&m->node);
-			drm_gem_object_put(m->obj);
-			kfree(m);
+			list_move(&m->node, &gone);
 		}
 	}
 	ret = 0;
 out:
 	kfree(spare);
 	agx_vm_flush(vm);
+	list_for_each_entry_safe(m, mt, &gone, node) {
+		drm_gem_object_put(m->obj);
+		kfree(m);
+	}
 	return ret;
 }
 
