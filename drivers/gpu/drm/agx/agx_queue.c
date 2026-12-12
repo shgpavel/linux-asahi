@@ -203,6 +203,16 @@ static const struct file_operations agx_recovery_fops = {
 	.release = single_release,
 };
 
+static void agx_queue_grow(struct agx_device *adev, const struct agx_grow_req *r)
+{
+	if (adev->grow_tail - adev->grow_head >= AGX_GROW_QUEUE) {
+		dev_err_ratelimited(adev->dev, "tiler growth request for slot %u dropped\n", r->slot);
+		return;
+	}
+	adev->grows[adev->grow_tail++ % AGX_GROW_QUEUE] = *r;
+	queue_work(adev->grow_wq, &adev->grow_work);
+}
+
 static bool agx_drain_events(struct agx_device *adev)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
@@ -227,20 +237,13 @@ static bool agx_drain_events(struct agx_device *adev)
 			adev->recovery_culprit = culprit;
 			queue_work(system_highpri_wq, &adev->recovery_work);
 		} else if (ops->grow_request(event, &r)) {
-			if (adev->grow_tail - adev->grow_head < AGX_GROW_QUEUE) {
-				adev->grows[adev->grow_tail++ % AGX_GROW_QUEUE] = r;
-				queue_work(adev->grow_wq, &adev->grow_work);
-			} else {
-				dev_err(adev->dev, "tiler growth requests overflow\n");
-				ok = false;
-			}
+			agx_queue_grow(adev, &r);
 		} else if (kind != AGX_EVENT_DONE && kind != AGX_EVENT_OPENING) {
-			dev_err(adev->dev, "firmware event %u at %u; the GPU stays down until reboot\n",
-				kind, read);
-			print_hex_dump(KERN_ERR, "agx event: ", DUMP_PREFIX_OFFSET, 16, 4, event, size,
-				       false);
-			agx_render_trace(adev);
-			ok = false;
+			dev_warn_ratelimited(adev->dev, "unknown firmware event %u at %u, ignored\n",
+					     kind, read);
+			if (agx_dump_on_timeout)
+				print_hex_dump(KERN_WARNING, "agx event: ", DUMP_PREFIX_OFFSET, 16, 4,
+					       event, size, false);
 		}
 		read = (read + 1) % AGX_EVENT_ENTRIES;
 	}
