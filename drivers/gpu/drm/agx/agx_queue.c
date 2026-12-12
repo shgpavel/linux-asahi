@@ -641,7 +641,7 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 	int error = sj->s_fence->finished.error;
 	int ret;
 
-	dma_fence_init(job->done, &agx_fence_ops, &q->fence_lock, q->fence_context, ++q->seqno);
+	dma_fence_init(job->done, &agx_fence_ops, &adev->fence_lock, q->fence_context, ++q->seqno);
 	job->done_init = true;
 	if (!error && (READ_ONCE(adev->wedged) || READ_ONCE(adev->crashed)))
 		error = -ENODEV;
@@ -722,9 +722,19 @@ static enum drm_gpu_sched_stat agx_timedout_job(struct drm_sched_job *sj)
 	return DRM_GPU_SCHED_STAT_NO_HANG;
 }
 
+static void agx_queue_free(struct kref *ref)
+{
+	struct agx_queue *q = container_of(ref, struct agx_queue, mem);
+
+	agx_vm_put(q->vm);
+	kfree(q->rlanes);
+	kfree(q);
+}
+
 static void agx_free_job(struct drm_sched_job *sj)
 {
 	struct agx_job *job = container_of(sj, struct agx_job, base);
+	struct agx_queue *q = job->q;
 	unsigned int i;
 
 	drm_sched_job_cleanup(sj);
@@ -736,12 +746,29 @@ static void agx_free_job(struct drm_sched_job *sj)
 	else
 		kfree(job->done);
 	kfree(job);
+	kref_put(&q->mem, agx_queue_free);
+}
+
+static void agx_cancel_job(struct drm_sched_job *sj)
+{
+	struct agx_job *job = container_of(sj, struct agx_job, base);
+	struct agx_device *adev = job->q->adev;
+
+	spin_lock(&adev->flight_lock);
+	if (!list_empty(&job->flight))
+		agx_job_finish(job, -ECANCELED);
+	spin_unlock(&adev->flight_lock);
+	if (job->done_init && !dma_fence_is_signaled(job->done)) {
+		dma_fence_set_error(job->done, -ECANCELED);
+		dma_fence_signal(job->done);
+	}
 }
 
 static const struct drm_sched_backend_ops agx_sched_ops = {
 	.run_job = agx_run_job,
 	.timedout_job = agx_timedout_job,
 	.free_job = agx_free_job,
+	.cancel_job = agx_cancel_job,
 };
 
 struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
@@ -766,8 +793,8 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
 		return ERR_PTR(-ENOMEM);
 	q->adev = adev;
 	kref_init(&q->ref);
+	kref_init(&q->mem);
 	mutex_init(&q->submit_lock);
-	spin_lock_init(&q->fence_lock);
 
 	mutex_lock(&adev->arena_lock);
 	event = find_next_zero_bit(&adev->queue_events, AGX_QUEUE_EVENTS, 1);
@@ -893,10 +920,8 @@ static void agx_queue_release(struct kref *ref)
 	mutex_lock(&adev->arena_lock);
 	clear_bit(q->event, &adev->queue_events);
 	mutex_unlock(&adev->arena_lock);
-	agx_vm_put(q->vm);
 	mutex_destroy(&q->submit_lock);
-	kfree(q->rlanes);
-	kfree(q);
+	kref_put(&q->mem, agx_queue_free);
 }
 
 void agx_queue_put(struct agx_queue *q)
@@ -1181,6 +1206,7 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 		}
 		INIT_LIST_HEAD(&jobs[i]->flight);
 		jobs[i]->q = q;
+		kref_get(&q->mem);
 		jobs[i]->render = args[i].render;
 		if (args[i].render)
 			jobs[i]->rargs = args[i].rargs;
@@ -1234,6 +1260,7 @@ out_jobs:
 			agx_ts_put(jobs[i]->ts[k]);
 		kfree(jobs[i]->done);
 		kfree(jobs[i]);
+		kref_put(&q->mem, agx_queue_free);
 	}
 out_syncs:
 	agx_out_syncs_put(o, out);
@@ -1252,6 +1279,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	unsigned int i;
 
 	spin_lock_init(&adev->flight_lock);
+	spin_lock_init(&adev->fence_lock);
 	INIT_LIST_HEAD(&adev->flight);
 	INIT_DELAYED_WORK(&adev->done_work, agx_done_work);
 	adev->submit_wq = alloc_ordered_workqueue("agx-submit", 0);
