@@ -285,7 +285,7 @@ struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kern
 	vm->adev = adev;
 	vm->kernel_start = kernel_start;
 	vm->kernel_end = kernel_end;
-	mutex_init(&vm->uat.lock);
+	agx_uat_init(&vm->uat);
 	vm->uat.alloc = agx_vm_table_alloc;
 	vm->uat.free = agx_vm_table_free;
 	vm->uat.ctx = vm;
