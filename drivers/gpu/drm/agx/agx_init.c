@@ -324,7 +324,7 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	if (ret)
 		return ret;
 	va->timestamps = AGX_TIMESTAMP_BASE;
-	adev->ts_next = AGX_UAT_PAGE;
+	drm_mm_init(&adev->ts_space, AGX_UAT_PAGE, AGX_TIMESTAMP_SIZE - AGX_UAT_PAGE);
 	ret = agx_alloc_at(adev, &adev->fw_space, va->timestamps, AGX_UAT_PAGE, AGX_PROT_FW_SHARED_RW,
 			   &adev->timestamps, NULL);
 	if (ret)

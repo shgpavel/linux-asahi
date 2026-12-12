@@ -12,6 +12,7 @@
 #include <linux/rwsem.h>
 #include <linux/workqueue.h>
 #include <drm/drm_device.h>
+#include <drm/drm_mm.h>
 
 #include "agx_board.h"
 #include "agx_fw.h"
@@ -126,7 +127,7 @@ struct agx_device {
 	bool opening_event;
 	void *timestamps;
 	u64 timestamps_va;
-	u64 ts_next;
+	struct drm_mm ts_space;
 	void *boot_pointers;
 	u64 boot_queue;
 	atomic_t messages;
