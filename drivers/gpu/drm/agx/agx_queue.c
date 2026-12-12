@@ -797,6 +797,11 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
 	return q;
 
 err:
+	if (q->lane.queue && q->lane.pointers && q->lane.ring && q->lane.stats)
+		agx_lane_retire(adev, &q->lane);
+	for (i = 0; i < AGX_QUEUE_WORKS; i++)
+		if (q->work[i].work)
+			agx_work_retire(adev, &q->work[i]);
 	mutex_lock(&adev->arena_lock);
 	clear_bit(event, &adev->queue_events);
 	mutex_unlock(&adev->arena_lock);

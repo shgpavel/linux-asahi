@@ -110,6 +110,12 @@ struct agx_device {
 	struct agx_cdm *cdm;
 	struct agx_rdr *rdr;
 	struct agx_rfw *rfw[64];
+	struct agx_pool_pages {
+		void *support;
+		void *shared_state;
+		u64 support_va;
+		u64 shared_state_va;
+	} pool_pages[64];
 	void *slot_table;
 	u64 subpipe_state[4];
 	void *subpipe[4];
