@@ -46,6 +46,10 @@ static unsigned int job_timeout_ms = 10000;
 module_param(job_timeout_ms, uint, 0644);
 MODULE_PARM_DESC(job_timeout_ms, "job timeout in ms for queues created afterwards (default 10000)");
 
+bool agx_dump_on_timeout;
+module_param_named(dump_on_timeout, agx_dump_on_timeout, bool, 0644);
+MODULE_PARM_DESC(dump_on_timeout, "dump firmware and work state when a job times out (default off)");
+
 static bool hang_recovery = true;
 module_param(hang_recovery, bool, 0644);
 MODULE_PARM_DESC(hang_recovery, "stop and reset the GPU when a job times out instead of keeping it down (default on)");
@@ -680,29 +684,38 @@ static enum drm_gpu_sched_stat agx_timedout_job(struct drm_sched_job *sj)
 	struct agx_device *adev = job->q->adev;
 	struct agx_cdm_state s;
 	struct agx_rstate r;
+	bool pending;
+
+	spin_lock(&adev->flight_lock);
+	pending = !list_empty(&job->flight);
+	if (pending && agx_job_released(adev, job)) {
+		agx_job_finish(job, 0);
+		pending = false;
+	}
+	spin_unlock(&adev->flight_lock);
+	if (!pending)
+		return DRM_GPU_SCHED_STAT_NO_HANG;
+
+	if (job->render) {
+		agx_render_released(adev, &job->rargs, &job->rticket, &r);
+		agx_render_report(adev, &job->rargs, &job->rticket, &r, "timed out");
+	} else {
+		agx_cdm_released(adev, &job->args, &job->ticket, &s);
+		agx_cdm_report(adev, &job->args, &s, "timed out");
+	}
+	if (agx_dump_on_timeout)
+		agx_rx_report(adev);
 
 	spin_lock(&adev->flight_lock);
 	if (!list_empty(&job->flight)) {
-		if (agx_job_released(adev, job)) {
-			agx_job_finish(job, 0);
+		if (hang_recovery) {
+			job->hung = true;
+			queue_work(system_highpri_wq, &adev->recovery_work);
 		} else {
-			if (job->render) {
-				agx_render_released(adev, &job->rargs, &job->rticket, &r);
-				agx_render_report(adev, &job->rargs, &job->rticket, &r, "timed out");
-			} else {
-				agx_cdm_released(adev, &job->args, &job->ticket, &s);
-				agx_cdm_report(adev, &job->args, &s, "timed out");
-			}
-			agx_rx_report(adev);
-			if (hang_recovery) {
-				job->hung = true;
-				queue_work(system_highpri_wq, &adev->recovery_work);
-			} else {
-				dev_err(adev->dev, "%s job timed out; the GPU stays down until reboot\n",
-					job->render ? "render" : "compute");
-				WRITE_ONCE(adev->wedged, true);
-				agx_job_finish(job, -ETIMEDOUT);
-			}
+			dev_err(adev->dev, "%s job timed out; the GPU stays down until reboot\n",
+				job->render ? "render" : "compute");
+			WRITE_ONCE(adev->wedged, true);
+			agx_job_finish(job, -ETIMEDOUT);
 		}
 	}
 	spin_unlock(&adev->flight_lock);

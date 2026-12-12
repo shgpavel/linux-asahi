@@ -1174,7 +1174,7 @@ void agx_render_report(struct agx_device *adev, const struct agx_rargs *a,
 		 a->lanes->fragment.event, t->work->va, c->id);
 	dev_info(adev->dev, "render notifier pending %u, scene %u, TVB counter %u, support count %u\n",
 		 st->pending, t->scene, agx_rd32(f->counter), agx_rd32(f->support_shared));
-	if (strcmp(what, "released")) {
+	if (strcmp(what, "released") && (strcmp(what, "timed out") || agx_dump_on_timeout)) {
 		const void *meta = a->lanes->meta;
 
 		print_hex_dump(KERN_INFO, "agx notifier: ", DUMP_PREFIX_OFFSET, 16, 4,
