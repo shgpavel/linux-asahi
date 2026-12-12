@@ -2,6 +2,7 @@
 
 #include <linux/errno.h>
 #include <linux/string.h>
+#include <linux/xarray.h>
 
 #include "agx_uat.h"
 
@@ -13,25 +14,27 @@ static const struct {
 	u16 entries;
 } agx_uat_level[] = { { 36, 64 }, { 25, 2048 }, { 14, 2048 } };
 
+void agx_uat_init(struct agx_uat *uat)
+{
+	mutex_init(&uat->lock);
+	xa_init(&uat->tables);
+	uat->nr_tables = 0;
+}
+
 static u64 *agx_uat_cpu(struct agx_uat *uat, u64 pa)
 {
-	unsigned int i;
-
-	for (i = 0; i < uat->nr_tables; i++)
-		if (uat->table[i].pa == pa)
-			return uat->table[i].cpu;
-	return NULL;
+	return xa_untag_pointer(xa_load(&uat->tables, pa / AGX_UAT_PAGE));
 }
 
 static int agx_uat_add(struct agx_uat *uat, u64 *cpu, u64 pa, bool borrowed)
 {
-	if (pa & ~AGX_PTE_ADDR)
+	int ret;
+
+	if (pa & ~AGX_PTE_ADDR || pa & (AGX_UAT_PAGE - 1))
 		return -EINVAL;
-	if (uat->nr_tables == AGX_UAT_TABLES)
-		return -ENOSPC;
-	uat->table[uat->nr_tables].cpu = cpu;
-	uat->table[uat->nr_tables].pa = pa;
-	uat->table[uat->nr_tables].borrowed = borrowed;
+	ret = xa_insert(&uat->tables, pa / AGX_UAT_PAGE, xa_tag_pointer(cpu, borrowed), GFP_KERNEL);
+	if (ret)
+		return ret;
 	uat->nr_tables++;
 	return 0;
 }
@@ -40,8 +43,6 @@ static u64 *agx_uat_new_table(struct agx_uat *uat, u64 *pa)
 {
 	u64 *cpu;
 
-	if (uat->nr_tables == AGX_UAT_TABLES)
-		return NULL;
 	cpu = uat->alloc(uat->ctx, pa);
 	if (!cpu)
 		return NULL;
@@ -175,11 +176,13 @@ static int agx_space_unmap_locked(struct agx_space *s, u64 va, u64 size)
 
 void agx_uat_destroy(struct agx_uat *uat)
 {
-	unsigned int i;
+	unsigned long index;
+	void *entry;
 
-	for (i = 0; i < uat->nr_tables; i++)
-		if (!uat->table[i].borrowed && uat->free)
-			uat->free(uat->ctx, uat->table[i].cpu, uat->table[i].pa);
+	xa_for_each(&uat->tables, index, entry)
+		if (!xa_pointer_tag(entry) && uat->free)
+			uat->free(uat->ctx, xa_untag_pointer(entry), (u64)index * AGX_UAT_PAGE);
+	xa_destroy(&uat->tables);
 	uat->nr_tables = 0;
 }
 
