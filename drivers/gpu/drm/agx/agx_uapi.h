@@ -117,6 +117,7 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 		u64 range, u64 addr);
 int agx_vm_client(struct agx_vm *vm, u64 *va);
 int agx_vm_compute(struct agx_vm *vm);
+int agx_vm_activate(struct agx_vm *vm);
 void agx_vm_client_put(struct agx_vm *vm, u64 va);
 int agx_vm_alloc(void *ctx, u64 va, size_t size, u64 prot, void **cpu);
 int agx_vm_unalloc(void *ctx, u64 va, size_t size);

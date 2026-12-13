@@ -55,6 +55,8 @@ static void agx_vm_flush(struct agx_vm *vm)
 {
 	wmb();
 	dsb(sy);
+	if (!vm->slot)
+		return;
 	__tlbi(aside1os, AGX_ASID(vm->slot));
 	dsb(sy);
 	isb();
@@ -285,7 +287,6 @@ static void agx_vm_free(struct agx_vm *vm)
 struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kernel_end)
 {
 	struct agx_vm *vm;
-	unsigned int slot;
 	int ret;
 
 	if ((kernel_start | kernel_end) & (AGX_UAT_PAGE - 1) || kernel_start < AGX_VM_START ||
@@ -311,20 +312,8 @@ struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kern
 	vm->uat.free = agx_vm_table_free;
 	vm->uat.ctx = vm;
 
-	mutex_lock(&adev->arena_lock);
-	slot = find_next_zero_bit(&adev->vm_slots, AGX_VM_LAST_SLOT + 1, AGX_VM_FIRST_SLOT);
-	if (slot <= AGX_VM_LAST_SLOT)
-		set_bit(slot, &adev->vm_slots);
-	mutex_unlock(&adev->arena_lock);
-	if (slot > AGX_VM_LAST_SLOT) {
-		agx_vm_free(vm);
-		return ERR_PTR(-ENOSPC);
-	}
-	vm->slot = slot;
-
 	ret = agx_space_new(&vm->uat, &vm->low, 0, AGX_UAT_TOP_LEVEL) ?:
-	      agx_space_new(&vm->uat, &vm->high, 0, AGX_UAT_TOP_LEVEL) ?:
-	      agx_vm_ttb(vm, true);
+	      agx_space_new(&vm->uat, &vm->high, 0, AGX_UAT_TOP_LEVEL);
 	if (ret) {
 		agx_vm_free(vm);
 		return ERR_PTR(ret);
@@ -332,11 +321,38 @@ struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kern
 	return vm;
 }
 
+int agx_vm_activate(struct agx_vm *vm)
+{
+	struct agx_device *adev = vm->adev;
+	unsigned int slot;
+	int ret;
+
+	if (vm->slot)
+		return 0;
+	mutex_lock(&adev->arena_lock);
+	slot = find_next_zero_bit(&adev->vm_slots, AGX_VM_LAST_SLOT + 1, AGX_VM_FIRST_SLOT);
+	if (slot <= AGX_VM_LAST_SLOT)
+		set_bit(slot, &adev->vm_slots);
+	mutex_unlock(&adev->arena_lock);
+	if (slot > AGX_VM_LAST_SLOT)
+		return -ENOSPC;
+	vm->slot = slot;
+	ret = agx_vm_ttb(vm, true);
+	if (ret) {
+		vm->slot = 0;
+		mutex_lock(&adev->arena_lock);
+		clear_bit(slot, &adev->vm_slots);
+		mutex_unlock(&adev->arena_lock);
+	}
+	return ret;
+}
+
 static void agx_vm_release(struct kref *ref)
 {
 	struct agx_vm *vm = container_of(ref, struct agx_vm, ref);
 
-	agx_vm_ttb(vm, false);
+	if (vm->slot)
+		agx_vm_ttb(vm, false);
 	agx_vm_free(vm);
 }
 

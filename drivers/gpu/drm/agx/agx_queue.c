@@ -842,7 +842,11 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
 	q->event = event;
 	q->gen = READ_ONCE(adev->reset_gen);
 
-	ret = agx_lane_init(adev, &q->lane, uuid, AGX_LANE_EVENT(event));
+	mutex_lock(&vm->lock);
+	ret = agx_vm_activate(vm);
+	mutex_unlock(&vm->lock);
+	if (!ret)
+		ret = agx_lane_init(adev, &q->lane, uuid, AGX_LANE_EVENT(event));
 	for (i = 0; !ret && i < AGX_QUEUE_WORKS; i++) {
 		u64 va;
 
