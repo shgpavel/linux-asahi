@@ -152,6 +152,7 @@ struct agx_device {
 	u32 nr_works;
 	unsigned long vm_slots;
 	unsigned long queue_events;
+	unsigned long events_held;
 	u32 next_uuid;
 	spinlock_t flight_lock;
 	spinlock_t fence_lock;
