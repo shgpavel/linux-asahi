@@ -35,6 +35,7 @@
 #define AGX_RECOVERY_DONE_MS	2000
 #define AGX_RECOVERY_SHOWN	8
 #define AGX_RECOVERY_ROUNDS	3
+#define AGX_QUIESCE_MS		2000
 
 struct agx_quarantined {
 	struct list_head node;
@@ -536,6 +537,23 @@ static void agx_reset_lanes(struct agx_device *adev)
 	mutex_unlock(&adev->queues_lock);
 }
 
+static void agx_channels_show(struct agx_device *adev)
+{
+	static const u32 stages[] = { AGX_STAGE_TA, AGX_STAGE_FRAGMENT, AGX_STAGE_COMPUTE };
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(stages); i++) {
+		u32 off = AGX_CURSOR_DONE_MMIO + agx_cursor_done(AGX_LANE_PRIORITY, stages[i]);
+		u32 read = readl(adev->sgx + off), done = readl(adev->sgx + off + 8);
+		u32 tail = readl(adev->sgx + AGX_CURSOR_TAIL_MMIO +
+				 agx_cursor_tail(AGX_LANE_PRIORITY, stages[i]));
+
+		if (read != tail || done != tail)
+			dev_info(adev->dev, "host reset with stage %u kicks queued: read %u done %u tail %u\n",
+				 stages[i], read, done, tail);
+	}
+}
+
 static int agx_stop(struct agx_device *adev, bool *took)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
@@ -591,6 +609,7 @@ static int agx_recover_once(struct agx_device *adev)
 	if (!ret) {
 		adev->recovery_handled = ops->recovery_count(adev->status_b);
 		if (host) {
+			agx_channels_show(adev);
 			agx_reset_lanes(adev);
 			ops->recovery_clear(adev->subpipe);
 			ops->recovery_rebuild(adev->status_b);
@@ -627,13 +646,39 @@ static int agx_recover_once(struct agx_device *adev)
 	return 0;
 }
 
+static void agx_quiesce(struct agx_device *adev)
+{
+	unsigned long end = jiffies + msecs_to_jiffies(AGX_QUIESCE_MS);
+	bool idle;
+
+	for (;;) {
+		spin_lock(&adev->flight_lock);
+		idle = list_empty(&adev->flight);
+		spin_unlock(&adev->flight_lock);
+		if (idle || time_after(jiffies, end))
+			break;
+		agx_uapi_kick(adev);
+		usleep_range(1000, 2000);
+	}
+	if (!idle)
+		dev_info(adev->dev, "jobs still in flight after %u ms; resetting the GPU anyway\n",
+			 AGX_QUIESCE_MS);
+}
+
 static void agx_recovery_work(struct work_struct *work)
 {
 	struct agx_device *adev = container_of(work, struct agx_device, recovery_work);
 	unsigned int round;
+	bool quiesce;
 	int ret = 0;
 
 	down_write(&adev->publish_sem);
+	spin_lock(&adev->flight_lock);
+	quiesce = adev->recovery_quiesce;
+	adev->recovery_quiesce = false;
+	spin_unlock(&adev->flight_lock);
+	if (quiesce)
+		agx_quiesce(adev);
 	for (round = 0; round < AGX_RECOVERY_ROUNDS && !ret; round++) {
 		if (READ_ONCE(adev->wedged) || READ_ONCE(adev->crashed))
 			break;
@@ -849,14 +894,17 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
 			set_bit(event, &adev->queue_events);
 		held = adev->events_held;
 		mutex_unlock(&adev->arena_lock);
-		if (event < AGX_QUEUE_EVENTS || !held || i)
+		if (event < AGX_QUEUE_EVENTS || !held || i == 2)
 			break;
-		dev_info(adev->dev, "every queue event slot is free only after a reset (%#lx held by lost queues); resetting the GPU\n",
-			 held);
-		spin_lock(&adev->flight_lock);
-		adev->recovery_forced = true;
-		spin_unlock(&adev->flight_lock);
-		queue_work(system_highpri_wq, &adev->recovery_work);
+		if (i == 1) {
+			dev_info(adev->dev, "every queue event slot is free only after a reset (%#lx held by lost queues); resetting the GPU\n",
+				 held);
+			spin_lock(&adev->flight_lock);
+			adev->recovery_forced = true;
+			adev->recovery_quiesce = true;
+			spin_unlock(&adev->flight_lock);
+			queue_work(system_highpri_wq, &adev->recovery_work);
+		}
 		flush_work(&adev->recovery_work);
 	}
 	mutex_lock(&adev->arena_lock);
