@@ -173,6 +173,7 @@ struct agx_device {
 	u64 recovery_event;
 	u64 recovery_handled;
 	bool recovery_forced;
+	bool recovery_quiesce;
 	u32 recoveries;
 	u32 grow_head;
 	u32 grow_tail;
