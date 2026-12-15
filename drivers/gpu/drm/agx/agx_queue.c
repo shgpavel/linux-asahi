@@ -158,10 +158,10 @@ static int agx_recovery_show(struct seq_file *m, void *unused)
 	struct agx_device *adev = m->private;
 	const struct agx_fw_ops *ops = adev->fw->ops;
 
-	seq_printf(m, "recoveries %u, firmware count %llu, state %u, last reason %u, wedged %d\n",
+	seq_printf(m, "recoveries %u, firmware count %llu, state %u, last reason %u, wedged %d, crashed %d\n",
 		   adev->recoveries, ops->recovery_count(adev->status_b),
 		   ops->recovery_state(adev->status_b), ops->recovery_reason(adev->status_b),
-		   READ_ONCE(adev->wedged));
+		   READ_ONCE(adev->wedged), READ_ONCE(adev->crashed));
 	return 0;
 }
 
@@ -826,6 +826,8 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
 	u32 uuid;
 	int ret;
 
+	if (READ_ONCE(adev->crashed) || READ_ONCE(adev->wedged))
+		return ERR_PTR(-ENODEV);
 	q = kzalloc(sizeof(*q), GFP_KERNEL);
 	if (!q)
 		return ERR_PTR(-ENOMEM);
