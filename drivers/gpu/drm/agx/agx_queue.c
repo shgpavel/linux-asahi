@@ -605,6 +605,10 @@ static int agx_recover_once(struct agx_device *adev)
 	adev->recoveries++;
 	if (host) {
 		agx_release_quarantine(adev);
+		mutex_lock(&adev->arena_lock);
+		adev->queue_events &= ~adev->events_held;
+		adev->events_held = 0;
+		mutex_unlock(&adev->arena_lock);
 		dev_warn(adev->dev, "GPU reset (%u jobs failed, every queue retired, recovery %u)\n",
 			 failed, adev->recoveries);
 	} else {
@@ -816,6 +820,7 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
 		.dev = adev->dev,
 	};
 	struct drm_gpu_scheduler *sched;
+	unsigned long held;
 	struct agx_queue *q;
 	unsigned int i, event;
 	u32 uuid;
@@ -829,10 +834,24 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
 	kref_init(&q->mem);
 	mutex_init(&q->submit_lock);
 
+	for (i = 0; ; i++) {
+		mutex_lock(&adev->arena_lock);
+		event = find_next_zero_bit(&adev->queue_events, AGX_QUEUE_EVENTS, 1);
+		if (event < AGX_QUEUE_EVENTS)
+			set_bit(event, &adev->queue_events);
+		held = adev->events_held;
+		mutex_unlock(&adev->arena_lock);
+		if (event < AGX_QUEUE_EVENTS || !held || i)
+			break;
+		dev_info(adev->dev, "every queue event slot is free only after a reset (%#lx held by lost queues); resetting the GPU\n",
+			 held);
+		spin_lock(&adev->flight_lock);
+		adev->recovery_forced = true;
+		spin_unlock(&adev->flight_lock);
+		queue_work(system_highpri_wq, &adev->recovery_work);
+		flush_work(&adev->recovery_work);
+	}
 	mutex_lock(&adev->arena_lock);
-	event = find_next_zero_bit(&adev->queue_events, AGX_QUEUE_EVENTS, 1);
-	if (event < AGX_QUEUE_EVENTS)
-		set_bit(event, &adev->queue_events);
 	uuid = adev->next_uuid++;
 	mutex_unlock(&adev->arena_lock);
 	if (event >= AGX_QUEUE_EVENTS) {
@@ -968,7 +987,10 @@ static void agx_queue_release(struct kref *ref)
 			 q->event);
 	}
 	mutex_lock(&adev->arena_lock);
-	clear_bit(q->event, &adev->queue_events);
+	if (q->lost && q->lost_gen == READ_ONCE(adev->reset_gen))
+		set_bit(q->event, &adev->events_held);
+	else
+		clear_bit(q->event, &adev->queue_events);
 	mutex_unlock(&adev->arena_lock);
 	mutex_destroy(&q->submit_lock);
 	kref_put(&q->mem, agx_queue_free);
