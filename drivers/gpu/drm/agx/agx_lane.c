@@ -19,6 +19,7 @@
 #define AGX_H			0xfffffc2000000000ULL
 #define AGX_WORK_BASE		(AGX_H + 0x200000000ULL)
 #define AGX_WORK_STRIDE		0x8000
+#define AGX_WORKS_MAX		8192
 #define AGX_ALIAS_BASE		0x7100000000ULL
 #define AGX_LANE_CHANNEL	(AGX_LANE_PRIORITY * AGX_NR_STAGES + AGX_STAGE_COMPUTE)
 #define AGX_POOL_ID_MAX		59
@@ -245,17 +246,24 @@ int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc 
 		memset(w->work, 0, AGX_UAT_PAGE);
 		memset(w->shared, 0, AGX_UAT_PAGE);
 		ret = 0;
+	} else if (adev->nr_works >= AGX_WORKS_MAX) {
+		ret = -ENOSPC;
 	} else {
 		w->work_va = AGX_WORK_BASE + (u64)adev->nr_works * AGX_WORK_STRIDE;
 		w->alias = AGX_ALIAS_BASE + (u64)adev->nr_works * AGX_UAT_PAGE;
+		adev->nr_works++;
 		ret = agx_alloc_at(adev, &adev->fw_space, w->work_va, AGX_UAT_PAGE,
 				   AGX_PROT_FW_PRIV_RW, &w->work, &pa) ?:
 		      agx_alloc_at(adev, &adev->fw_space, w->work_va + AGX_WORK_SHARED, AGX_UAT_PAGE,
 				   AGX_PROT_FW_SHARED_RW, &w->shared, NULL) ?:
 		      agx_space_map(&adev->ctx_low, w->alias, pa, AGX_UAT_PAGE,
 				    AGX_PROT_GPU_SHARED_RW);
-		if (!ret)
-			adev->nr_works++;
+		if (ret) {
+			dev_warn_ratelimited(adev->dev, "compute Work %u: allocation failed: %d\n",
+					     adev->nr_works - 1, ret);
+			w->work = NULL;
+			w->shared = NULL;
+		}
 	}
 	mutex_unlock(&adev->arena_lock);
 	if (ret)
