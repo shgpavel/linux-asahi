@@ -1229,19 +1229,6 @@ static int agx_check_barriers(const struct agx_cmd *args, unsigned int n)
 	return 0;
 }
 
-static struct dma_fence *agx_submit_fence(struct agx_job **jobs, unsigned int n,
-					  struct dma_fence_array *array, struct dma_fence **fences)
-{
-	unsigned int i;
-
-	if (n == 1)
-		return dma_fence_get(&jobs[0]->base.s_fence->finished);
-	for (i = 0; i < n; i++)
-		fences[i] = dma_fence_get(&jobs[i]->base.s_fence->finished);
-	dma_fence_array_init(array, n, fences, dma_fence_context_alloc(1), 1);
-	return &array->base;
-}
-
 int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
 		     const void *syncs, u32 in, u32 out)
 {
@@ -1345,12 +1332,22 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 
 	mutex_lock(&q->submit_lock);
 	for (i = 0; i < n; i++) {
+		struct dma_fence *f;
+
 		atomic_inc(&q->vm->busy);
 		jobs[i]->counted = true;
 		drm_sched_job_arm(&jobs[i]->base);
+		f = dma_fence_get(&jobs[i]->base.s_fence->finished);
+		if (n == 1)
+			last = f;
+		else
+			fences[i] = f;
 		drm_sched_entity_push_job(&jobs[i]->base);
 	}
-	last = agx_submit_fence(jobs, n, array, fences);
+	if (n > 1) {
+		dma_fence_array_init(array, n, fences, dma_fence_context_alloc(1), 1);
+		last = &array->base;
+	}
 	array = NULL;
 	fences = NULL;
 	if (q->last)
