@@ -6,6 +6,7 @@
 #include <linux/io.h>
 #include <linux/ktime.h>
 #include <linux/module.h>
+#include <linux/seq_file.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/soc/apple/rtkit.h>
@@ -20,6 +21,11 @@
 
 #define AGX_H			0xfffffc2000000000ULL
 #define AGX_RDR_CONTEXT		1
+#define AGX_FW_SUBPIPES		0xc1dc8
+#define AGX_FW_NR_SUBPIPES	16
+#define AGX_FW_RECORDS		0xc1e90
+#define AGX_FW_RECORD		56
+#define AGX_FW_RECORD_LANE	24
 #define AGX_RDR_UUID_TA		3
 #define AGX_RDR_UUID_FRAGMENT	4
 #define AGX_RDR_POOL_ID		AGX_LAST_POOL_ID
@@ -1116,6 +1122,33 @@ static u64 agx_fw_q(struct agx_device *adev, u64 va)
 	if (agx_fw_peek(adev, va, &v, sizeof(v)))
 		dev_info(adev->dev, "fw peek %#llx failed\n", va);
 	return le64_to_cpu(v);
+}
+
+int agx_render_subpipes(struct seq_file *m, struct agx_device *adev)
+{
+	u64 base = agx_fw_text(adev);
+	__le64 work, lane;
+	__le32 word;
+	u32 idx;
+	int i;
+
+	if (!base)
+		return -ENODEV;
+	for (i = 0; i < AGX_FW_NR_SUBPIPES; i++) {
+		if (agx_fw_peek(adev, base + AGX_FW_SUBPIPES + i * 8, &work, sizeof(work)) || !work)
+			continue;
+		if (agx_fw_peek(adev, le64_to_cpu(work) + 4, &word, sizeof(word))) {
+			seq_printf(m, "subpipe %d: Work %#llx unreadable\n", i, le64_to_cpu(work));
+			continue;
+		}
+		idx = (le32_to_cpu(word) >> 14) & 0x7f;
+		if (agx_fw_peek(adev, base + AGX_FW_RECORDS + idx * AGX_FW_RECORD + AGX_FW_RECORD_LANE,
+				&lane, sizeof(lane)))
+			lane = 0;
+		seq_printf(m, "subpipe %d: Work %#llx stamp index %u record lane %#llx%s\n", i,
+			   le64_to_cpu(work), idx, le64_to_cpu(lane), lane ? "" : " (null)");
+	}
+	return 0;
 }
 
 static void agx_fw_show(struct agx_device *adev, const char *what, u64 va, size_t len)
