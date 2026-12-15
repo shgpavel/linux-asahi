@@ -9,6 +9,8 @@
 #include "agx_job.h"
 #include "agx_lane.h"
 
+struct seq_file;
+
 #define AGX_RENDER_WORKS	2
 #define AGX_RP_LANES_STRIDE	0x800000ULL
 #define AGX_RP_SCRATCH		0x28000ULL
@@ -104,6 +106,7 @@ void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c, atomic_t *busy
 void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c);
 int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r);
 void agx_render_trace(struct agx_device *adev);
+int agx_render_subpipes(struct seq_file *m, struct agx_device *adev);
 int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,
 		    u32 uuid_ta, u32 uuid_fragment);
 void agx_rlanes_unmap(struct agx_rlanes *l);

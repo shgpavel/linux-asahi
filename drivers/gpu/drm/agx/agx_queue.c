@@ -153,6 +153,12 @@ static int agx_objects_show(struct seq_file *m, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(agx_objects);
 
+static int agx_subpipes_show(struct seq_file *m, void *unused)
+{
+	return agx_render_subpipes(m, m->private);
+}
+DEFINE_SHOW_ATTRIBUTE(agx_subpipes);
+
 static int agx_recovery_show(struct seq_file *m, void *unused)
 {
 	struct agx_device *adev = m->private;
@@ -1438,6 +1444,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	adev->debugfs = debugfs_create_dir("agx", NULL);
 	debugfs_create_file("rx", 0400, adev->debugfs, adev, &agx_rx_fops);
 	debugfs_create_file("objects", 0400, adev->debugfs, adev, &agx_objects_fops);
+	debugfs_create_file("subpipes", 0400, adev->debugfs, adev, &agx_subpipes_fops);
 	debugfs_create_file("recovery", 0600, adev->debugfs, adev, &agx_recovery_fops);
 	adev->status_blob.data = adev->status_b;
 	adev->status_blob.size = adev->fw->sizes->status_b;
