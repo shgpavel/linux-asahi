@@ -509,6 +509,15 @@ static void agx_release_quarantine(struct agx_device *adev)
 	}
 }
 
+static void agx_reset_rlanes(struct agx_device *adev, struct agx_rlanes *l)
+{
+	agx_lane_reset(adev, &l->ta);
+	agx_lane_reset(adev, &l->fragment);
+	l->heads[0] = 0;
+	l->heads[1] = 0;
+	l->published = 0;
+}
+
 static void agx_reset_lanes(struct agx_device *adev)
 {
 	struct agx_quarantined *e;
@@ -517,10 +526,8 @@ static void agx_reset_lanes(struct agx_device *adev)
 	mutex_lock(&adev->arena_lock);
 	list_for_each_entry(e, &adev->quarantine, node) {
 		agx_lane_reset(adev, &e->lane);
-		if (e->rlanes) {
-			agx_lane_reset(adev, &e->rlanes->ta);
-			agx_lane_reset(adev, &e->rlanes->fragment);
-		}
+		if (e->rlanes)
+			agx_reset_rlanes(adev, e->rlanes);
 	}
 	mutex_unlock(&adev->arena_lock);
 
@@ -528,10 +535,8 @@ static void agx_reset_lanes(struct agx_device *adev)
 	list_for_each_entry(q, &adev->queues, node) {
 		mutex_lock(&q->vm->lock);
 		agx_lane_reset(adev, &q->lane);
-		if (q->rlanes) {
-			agx_lane_reset(adev, &q->rlanes->ta);
-			agx_lane_reset(adev, &q->rlanes->fragment);
-		}
+		if (q->rlanes)
+			agx_reset_rlanes(adev, q->rlanes);
 		mutex_unlock(&q->vm->lock);
 	}
 	mutex_unlock(&adev->queues_lock);
@@ -730,11 +735,11 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 
 	dma_fence_init(job->done, &agx_fence_ops, &adev->fence_lock, q->fence_context, ++q->seqno);
 	job->done_init = true;
+	down_read(&adev->publish_sem);
 	if (!error && (READ_ONCE(adev->wedged) || READ_ONCE(adev->crashed)))
 		error = -ENODEV;
 	if (!error && agx_queue_lost(q))
 		error = -ECANCELED;
-	down_read(&adev->publish_sem);
 	if (!error) {
 		agx_job_deps(job);
 		if (job->render) {
