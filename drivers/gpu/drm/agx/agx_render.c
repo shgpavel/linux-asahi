@@ -697,10 +697,22 @@ int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rc
 						    agx_rdr_view_prot[view]);
 		}
 	}
+	if (ret) {
+		if (reuse) {
+			mutex_lock(&adev->arena_lock);
+			list_add(&reuse->node, &adev->free_rworks);
+			mutex_unlock(&adev->arena_lock);
+		}
+		agx_lane_retire(adev, &l->ta);
+		agx_lane_retire(adev, &l->fragment);
+		if (c->free)
+			c->free(c->alloc_ctx, l->meta_va, AGX_META_SIZE * AGX_RENDER_WORKS);
+		l->meta = NULL;
+		return ret;
+	}
 	kfree(reuse);
-	if (!ret)
-		agx_rdr_flush(c->context);
-	return ret;
+	agx_rdr_flush(c->context);
+	return 0;
 }
 
 static void agx_render_geometry(const struct drm_asahi_cmd_render *c, u64 *tilemap, u64 *tpc)
