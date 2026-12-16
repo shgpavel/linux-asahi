@@ -13,6 +13,7 @@
 #include <linux/sprintf.h>
 #include <linux/slab.h>
 #include <linux/soc/apple/rtkit.h>
+#include <linux/unaligned.h>
 #include <linux/workqueue.h>
 #include <drm/drm_file.h>
 #include <drm/drm_syncobj.h>
@@ -159,6 +160,37 @@ static int agx_subpipes_show(struct seq_file *m, void *unused)
 	return agx_render_subpipes(m, m->private);
 }
 DEFINE_SHOW_ATTRIBUTE(agx_subpipes);
+
+static int agx_channels_debug_show(struct seq_file *m, void *unused)
+{
+	static const u32 stages[] = { AGX_STAGE_TA, AGX_STAGE_FRAGMENT, AGX_STAGE_COMPUTE };
+	struct agx_device *adev = m->private;
+	u32 size = adev->fw->sizes->channel_msg;
+	unsigned int i;
+	int k;
+
+	for (i = 0; i < ARRAY_SIZE(stages); i++) {
+		u32 off = AGX_CURSOR_DONE_MMIO + agx_cursor_done(AGX_LANE_PRIORITY, stages[i]);
+		u32 read = readl(adev->sgx + off), done = readl(adev->sgx + off + 8);
+		u32 tail = readl(adev->sgx + AGX_CURSOR_TAIL_MMIO +
+				 agx_cursor_tail(AGX_LANE_PRIORITY, stages[i]));
+		const u8 *ring = adev->work_ring[AGX_LANE_PRIORITY * AGX_NR_STAGES + stages[i]];
+
+		seq_printf(m, "stage %u: read %u done %u tail %u\n", stages[i], read, done, tail);
+		for (k = -4; k <= 2; k++) {
+			u32 slot = (read + AGX_CHANNEL_ENTRIES + k) % AGX_CHANNEL_ENTRIES;
+			const u8 *msg = ring + slot * size;
+
+			seq_printf(m, "  slot %3u: lane %#llx head %u event %u first %u tag %llu\n", slot,
+				   get_unaligned_le64(msg + 8), get_unaligned_le16(msg + 20), msg[22],
+				   msg[23], get_unaligned_le64(msg));
+		}
+	}
+	seq_printf(m, "host epochs: compute %u, ta %u, fragment %u\n", adev->cdm_epoch,
+		   adev->render_epochs[0], adev->render_epochs[1]);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(agx_channels_debug);
 
 static int agx_recovery_show(struct seq_file *m, void *unused)
 {
@@ -1503,6 +1535,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	debugfs_create_file("rx", 0400, adev->debugfs, adev, &agx_rx_fops);
 	debugfs_create_file("objects", 0400, adev->debugfs, adev, &agx_objects_fops);
 	debugfs_create_file("subpipes", 0400, adev->debugfs, adev, &agx_subpipes_fops);
+	debugfs_create_file("channels", 0400, adev->debugfs, adev, &agx_channels_debug_fops);
 	debugfs_create_file("recovery", 0600, adev->debugfs, adev, &agx_recovery_fops);
 	adev->status_blob.data = adev->status_b;
 	adev->status_blob.size = adev->fw->sizes->status_b;
