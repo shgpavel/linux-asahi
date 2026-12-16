@@ -185,7 +185,7 @@ struct agx_rfw {
 	void *high;
 	void *support;
 	void *support_shared;
-	u64 high_pa;
+	struct agx_backing *high_backing;
 	struct agx_rctx *rctx;
 };
 
@@ -291,8 +291,8 @@ static int agx_rfw_get(struct agx_device *adev, u32 id, struct agx_rfw **out)
 			   NULL) ?:
 	      agx_alloc_at(adev, &adev->fw_space, tvb + AGX_TVB_COUNTER, AGX_UAT_PAGE,
 			   AGX_PROT_FW_SHARED_RW, &f->counter, NULL) ?:
-	      agx_alloc_at(adev, &adev->fw_space, tvb + AGX_TVB_BLOCK_LIST, AGX_TVB_HIGH,
-			   AGX_PROT_FW_PRIV_RW, &f->high, &f->high_pa) ?:
+	      agx_alloc_backing_at(adev, &adev->fw_space, tvb + AGX_TVB_BLOCK_LIST, AGX_TVB_HIGH,
+				   AGX_PROT_FW_PRIV_RW, &f->high, &f->high_backing) ?:
 	      agx_alloc_at(adev, &adev->fw_space, AGX_RDR_SUPPORT + (u64)id * AGX_UAT_PAGE,
 			   AGX_UAT_PAGE, AGX_PROT_FW_PRIV_RW, &f->support, NULL) ?:
 	      agx_alloc_at(adev, &adev->fw_space, AGX_RDR_SUPPORT_SHARED + (u64)id * AGX_UAT_PAGE,
@@ -418,9 +418,9 @@ static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_
 			return ret;
 	}
 	if (view != AGX_RDR_VIEW_NONE) {
-		ret = agx_space_map(c->space, AGX_TVB_PAGE_ALIAS,
-				    f->high_pa + AGX_TVB_PAGES - AGX_TVB_BLOCK_LIST, AGX_TVB_PAGE_LIST,
-				    agx_rdr_view_prot[view]);
+		ret = agx_backing_map(c->space, AGX_TVB_PAGE_ALIAS, f->high_backing,
+				      AGX_TVB_PAGES - AGX_TVB_BLOCK_LIST, AGX_TVB_PAGE_LIST,
+				      agx_rdr_view_prot[view]);
 		if (ret)
 			return ret;
 	}
@@ -680,14 +680,14 @@ int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rc
 		} else {
 			w->va = AGX_RDR_WORK + (u64)(first + i) * AGX_RDR_WORK_STRIDE;
 			w->alias = AGX_RDR_ALIAS + (u64)(first + i) * AGX_RDR_ALIAS_STRIDE;
-			ret = agx_alloc_at(adev, &adev->fw_space, w->va, AGX_RW_PRIVATE,
-					   AGX_PROT_FW_PRIV_RW, &w->work, &w->pa) ?:
+			ret = agx_alloc_backing_at(adev, &adev->fw_space, w->va, AGX_RW_PRIVATE,
+						   AGX_PROT_FW_PRIV_RW, &w->work, &w->priv) ?:
 			      agx_alloc_at(adev, &adev->fw_space, w->va + AGX_RW_PRIVATE,
 					   AGX_RW_SHARED, AGX_PROT_FW_SHARED_RW, &w->shared, NULL);
 		}
 		for (s = 0; !ret && s < 2; s++) {
 			u64 alias = w->alias + s * AGX_UAT_PAGE;
-			u64 page = w->pa + s * AGX_RW_FRAGMENT_PAGE;
+			u64 page = agx_backing_pa(w->priv, s * AGX_RW_FRAGMENT_PAGE);
 
 			if (!reuse)
 				ret = agx_space_map(&adev->ctx_low, alias, page, AGX_UAT_PAGE,

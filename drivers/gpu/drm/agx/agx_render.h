@@ -24,6 +24,7 @@ struct seq_file;
 #define AGX_RENDER_RESERVED	(AGX_CONTEXT_BASE + 0x80000)
 #define AGX_RENDER_RESERVED_END	(AGX_TVB_PAGE_ALIAS + AGX_TVB_PAGE_LIST)
 
+struct agx_backing;
 struct agx_device;
 struct agx_space;
 
@@ -50,7 +51,7 @@ struct agx_rctx {
 struct agx_rwork {
 	void *work;
 	void *shared;
-	u64 pa;
+	struct agx_backing *priv;
 	u64 va;
 	u64 alias;
 	bool used;
