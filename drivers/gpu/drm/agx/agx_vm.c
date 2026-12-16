@@ -21,9 +21,8 @@
 struct agx_alloc {
 	struct list_head node;
 	u64 va;
-	void *cpu;
-	dma_addr_t dma;
 	size_t size;
+	struct agx_backing *backing;
 };
 
 struct agx_mapping {
@@ -72,20 +71,20 @@ static int agx_vm_alloc_one(struct agx_vm *vm, u64 va, size_t size, u64 prot, vo
 		return -ENOMEM;
 	a->size = ALIGN(size, AGX_UAT_PAGE);
 	a->va = va;
-	a->cpu = dma_alloc_coherent(vm->adev->dev, a->size, &a->dma, GFP_KERNEL);
-	if (!a->cpu) {
+	a->backing = agx_backing_alloc(vm->adev, a->size);
+	if (!a->backing) {
 		kfree(a);
 		return -ENOMEM;
 	}
-	ret = agx_space_map(&vm->low, va, a->dma, a->size, prot);
+	ret = agx_backing_map(&vm->low, va, a->backing, 0, a->size, prot);
 	if (ret) {
-		dma_free_coherent(vm->adev->dev, a->size, a->cpu, a->dma);
+		agx_backing_free(vm->adev, a->backing);
 		kfree(a);
 		return ret;
 	}
 	list_add(&a->node, &vm->allocs);
 	if (cpu)
-		*cpu = a->cpu;
+		*cpu = a->backing->cpu;
 	return 0;
 }
 
@@ -105,7 +104,7 @@ int agx_vm_unalloc(void *ctx, u64 va, size_t size)
 		return 0;
 	agx_vm_flush(vm);
 	list_for_each_entry_safe(a, at, &gone, node) {
-		dma_free_coherent(vm->adev->dev, a->size, a->cpu, a->dma);
+		agx_backing_free(vm->adev, a->backing);
 		kfree(a);
 	}
 	return 0;
@@ -265,7 +264,7 @@ static void agx_vm_free(struct agx_vm *vm)
 		kfree(m);
 	}
 	list_for_each_entry_safe(a, at, &vm->allocs, node) {
-		dma_free_coherent(vm->adev->dev, a->size, a->cpu, a->dma);
+		agx_backing_free(vm->adev, a->backing);
 		kfree(a);
 	}
 	if (vm->rctx) {

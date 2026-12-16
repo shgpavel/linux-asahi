@@ -2,11 +2,14 @@
 
 #include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/dma-map-ops.h>
 #include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/ktime.h>
 #include <linux/random.h>
+#include <linux/slab.h>
 #include <linux/soc/apple/rtkit.h>
+#include <linux/vmalloc.h>
 #include <asm/tlbflush.h>
 
 #include "agx_device.h"
@@ -135,30 +138,110 @@ static void *agx_table_alloc(void *ctx, u64 *pa)
 	return cpu;
 }
 
-static void *agx_backing(struct agx_device *adev, size_t size, u64 *pa)
+void agx_backing_free(struct agx_device *adev, struct agx_backing *b)
 {
-	dma_addr_t dma;
-	void *cpu;
+	unsigned int i;
 
-	cpu = dma_alloc_coherent(adev->dev, ALIGN(size, AGX_UAT_PAGE), &dma, GFP_KERNEL);
-	*pa = dma;
-	return cpu;
+	if (!b)
+		return;
+	if (b->nr > 1 && b->cpu)
+		vunmap(b->cpu);
+	for (i = 0; i < b->nr; i++)
+		if (b->page[i].cpu)
+			dma_free_coherent(adev->dev, AGX_UAT_PAGE, b->page[i].cpu, b->page[i].dma);
+	kvfree(b);
+}
+
+struct agx_backing *agx_backing_alloc(struct agx_device *adev, size_t size)
+{
+	unsigned int nr = DIV_ROUND_UP(size, AGX_UAT_PAGE), i;
+	struct agx_backing *b;
+	struct page **pages;
+	pgprot_t prot;
+
+	BUILD_BUG_ON(AGX_UAT_PAGE != PAGE_SIZE);
+	b = kvzalloc(struct_size(b, page, nr), GFP_KERNEL);
+	if (!b)
+		return NULL;
+	b->nr = nr;
+	for (i = 0; i < nr; i++) {
+		b->page[i].cpu = dma_alloc_coherent(adev->dev, AGX_UAT_PAGE, &b->page[i].dma,
+						    GFP_KERNEL);
+		if (!b->page[i].cpu)
+			goto fail;
+	}
+	if (nr == 1) {
+		b->cpu = b->page[0].cpu;
+		return b;
+	}
+	pages = kvmalloc_array(nr, sizeof(*pages), GFP_KERNEL);
+	if (!pages)
+		goto fail;
+	for (i = 0; i < nr; i++)
+		pages[i] = is_vmalloc_addr(b->page[i].cpu) ? vmalloc_to_page(b->page[i].cpu) :
+							     virt_to_page(b->page[i].cpu);
+	prot = dev_is_dma_coherent(adev->dev) ? PAGE_KERNEL : pgprot_dmacoherent(PAGE_KERNEL);
+	b->cpu = vmap(pages, nr, VM_MAP, prot);
+	kvfree(pages);
+	if (b->cpu)
+		return b;
+fail:
+	agx_backing_free(adev, b);
+	return NULL;
+}
+
+u64 agx_backing_pa(const struct agx_backing *b, size_t off)
+{
+	return b->page[off / AGX_UAT_PAGE].dma + off % AGX_UAT_PAGE;
+}
+
+int agx_backing_map(struct agx_space *s, u64 va, const struct agx_backing *b, size_t off,
+		    size_t size, u64 prot)
+{
+	size_t o;
+	int ret;
+
+	for (o = 0; o < size; o += AGX_UAT_PAGE) {
+		ret = agx_space_map(s, va + o, agx_backing_pa(b, off + o), AGX_UAT_PAGE, prot);
+		if (ret) {
+			if (o)
+				agx_space_unmap(s, va, o);
+			return ret;
+		}
+	}
+	return 0;
+}
+
+int agx_alloc_backing_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size,
+			 u64 prot, void **cpu, struct agx_backing **out)
+{
+	struct agx_backing *b = agx_backing_alloc(adev, size);
+	int ret;
+
+	if (!b)
+		return -ENOMEM;
+	ret = agx_backing_map(s, va, b, 0, (size_t)b->nr * AGX_UAT_PAGE, prot);
+	if (ret) {
+		agx_backing_free(adev, b);
+		return ret;
+	}
+	if (cpu)
+		*cpu = b->cpu;
+	if (out)
+		*out = b;
+	return 0;
 }
 
 int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot,
 		 void **cpu, u64 *pa)
 {
-	u64 phys;
-	void *p;
+	struct agx_backing *b;
+	int ret;
 
-	p = agx_backing(adev, size, &phys);
-	if (!p)
-		return -ENOMEM;
-	if (cpu)
-		*cpu = p;
-	if (pa)
-		*pa = phys;
-	return agx_space_map(s, va, phys, ALIGN(size, AGX_UAT_PAGE), prot);
+	ret = agx_alloc_backing_at(adev, s, va, size, prot, cpu, &b);
+	if (!ret && pa)
+		*pa = agx_backing_pa(b, 0);
+	return ret;
 }
 
 int agx_alloc_pages(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot)

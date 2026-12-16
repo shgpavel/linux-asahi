@@ -208,6 +208,22 @@ int agx_fw_translate(struct agx_device *adev, u64 va, u64 *pa);
 u64 agx_fw_text(struct agx_device *adev);
 int agx_reset_work_cursors(struct agx_device *adev);
 extern const struct drm_driver agx_drm_driver;
+struct agx_backing {
+	unsigned int nr;
+	void *cpu;
+	struct {
+		void *cpu;
+		dma_addr_t dma;
+	} page[];
+};
+
+struct agx_backing *agx_backing_alloc(struct agx_device *adev, size_t size);
+void agx_backing_free(struct agx_device *adev, struct agx_backing *b);
+u64 agx_backing_pa(const struct agx_backing *b, size_t off);
+int agx_backing_map(struct agx_space *s, u64 va, const struct agx_backing *b, size_t off,
+		    size_t size, u64 prot);
+int agx_alloc_backing_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size,
+			 u64 prot, void **cpu, struct agx_backing **out);
 int agx_alloc_at(struct agx_device *adev, struct agx_space *s, u64 va, size_t size, u64 prot,
 		 void **cpu, u64 *pa);
 int agx_place(struct agx_device *adev, enum agx_arena a, size_t size, void **cpu, u64 *va);
