@@ -476,7 +476,7 @@ static int agx_set_cursor(struct agx_device *adev, u32 offset, u32 value)
 	return readl(adev->sgx + offset) == value ? 0 : -EIO;
 }
 
-static int agx_reset_cursors(struct agx_device *adev)
+int agx_reset_work_cursors(struct agx_device *adev)
 {
 	unsigned int prio, stage;
 	int ret;
@@ -492,7 +492,13 @@ static int agx_reset_cursors(struct agx_device *adev)
 				return ret;
 		}
 	}
-	return agx_set_cursor(adev, AGX_CURSOR_DONE_MMIO + AGX_CURSOR_CONTROL_DONE, 0) ?:
+	return 0;
+}
+
+static int agx_reset_cursors(struct agx_device *adev)
+{
+	return agx_reset_work_cursors(adev) ?:
+	       agx_set_cursor(adev, AGX_CURSOR_DONE_MMIO + AGX_CURSOR_CONTROL_DONE, 0) ?:
 	       agx_set_cursor(adev, AGX_CURSOR_DONE_MMIO + AGX_CURSOR_CONTROL_DONE + 8, 0) ?:
 	       agx_set_cursor(adev, AGX_CURSOR_TAIL_MMIO + AGX_CURSOR_CONTROL_TAIL, 1);
 }
