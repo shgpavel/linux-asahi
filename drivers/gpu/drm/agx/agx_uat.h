@@ -18,6 +18,7 @@
 #define AGX_PTE_AP_FW		(1ULL << 6)
 #define AGX_PTE_AP_GPU		(2ULL << 6)
 #define AGX_PTE_AF		BIT_ULL(10)
+#define AGX_PTE_NG		BIT_ULL(11)
 #define AGX_PTE_PXN		BIT_ULL(53)
 #define AGX_PTE_UXN		BIT_ULL(54)
 #define AGX_PTE_GPU		BIT_ULL(55)
@@ -41,6 +42,7 @@ struct agx_uat {
 	void *(*alloc)(void *ctx, u64 *pa);
 	void (*free)(void *ctx, void *cpu, u64 pa);
 	void *ctx;
+	u64 leaf;
 	struct xarray tables;
 	unsigned int nr_tables;
 	struct mutex lock;
@@ -60,6 +62,7 @@ int agx_space_borrow(struct agx_uat *uat, struct agx_space *s, void *cpu, u64 pa
 int agx_space_map(struct agx_space *s, u64 va, u64 pa, u64 size, u64 prot);
 int agx_space_unmap(struct agx_space *s, u64 va, u64 size);
 void agx_uat_init(struct agx_uat *uat);
+void agx_uat_flush_global(u64 va, u64 size);
 void agx_uat_destroy(struct agx_uat *uat);
 int agx_space_translate(struct agx_space *s, u64 va, u64 *pa);
 

@@ -127,14 +127,12 @@ void agx_payload_free(struct agx_device *adev, struct agx_payload *p, u32 contex
 {
 	unsigned int i;
 
-	for (i = 0; i < p->nr_mapped; i++)
+	for (i = 0; i < p->nr_mapped; i++) {
 		agx_space_unmap(&adev->ctx1_low, le64_to_cpu(p->binds[i].va),
 				le64_to_cpu(p->binds[i].range));
+		agx_uat_flush_global(le64_to_cpu(p->binds[i].va), le64_to_cpu(p->binds[i].range));
+	}
 	p->nr_mapped = 0;
-	dsb(sy);
-	__tlbi(aside1os, AGX_ASID(context));
-	dsb(sy);
-	isb();
 	for (i = 0; i < p->nr_objects; i++)
 		if (p->cpu && p->cpu[i])
 			dma_free_coherent(adev->dev, p->size[i], p->cpu[i], p->pa[i]);
