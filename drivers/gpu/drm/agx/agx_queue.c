@@ -12,6 +12,7 @@
 #include <linux/printk.h>
 #include <linux/sprintf.h>
 #include <linux/slab.h>
+#include <linux/soc/apple/pmp.h>
 #include <linux/soc/apple/rtkit.h>
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
@@ -94,11 +95,22 @@ static void agx_job_uncount(struct agx_job *job)
 	}
 }
 
+static void agx_flight_note(struct agx_device *adev)
+{
+	bool busy = !list_empty(&adev->flight);
+
+	if (busy != adev->flight_busy) {
+		adev->flight_busy = busy;
+		apple_pmp_gpu_busy(busy);
+	}
+}
+
 static void agx_job_finish(struct agx_job *job, int error)
 {
 	struct dma_fence *done = job->done;
 
 	list_del_init(&job->flight);
+	agx_flight_note(job->q->adev);
 	agx_job_uncount(job);
 	if (error)
 		dma_fence_set_error(done, error);
@@ -802,6 +814,7 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 	job->published = jiffies;
 	spin_lock(&adev->flight_lock);
 	list_add_tail(&job->flight, &adev->flight);
+	agx_flight_note(adev);
 	spin_unlock(&adev->flight_lock);
 	up_read(&adev->publish_sem);
 	mod_delayed_work(adev->done_wq, &adev->done_work, msecs_to_jiffies(AGX_POLL_MS));

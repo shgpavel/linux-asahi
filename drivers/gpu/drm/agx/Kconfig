@@ -5,6 +5,7 @@ config DRM_AGX
 	depends on (ARM64 && ARCH_APPLE && ARM64_16K_PAGES) || COMPILE_TEST
 	depends on OF && OF_RESERVED_MEM
 	depends on APPLE_RTKIT
+	depends on APPLE_PMP_C || !APPLE_PMP_C
 	select DRM_GEM_SHMEM_HELPER
 	select DRM_SCHED
 	help
