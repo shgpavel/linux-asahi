@@ -297,11 +297,29 @@ bool fw27_soft_faults(void)
 	return fault_control == 3;
 }
 
+static unsigned int idle_off_ms = 2;
+module_param(idle_off_ms, uint, 0444);
+MODULE_PARM_DESC(idle_off_ms, "milliseconds the GPU stays powered after it goes idle (2 default, as macOS; 0 powers off at once)");
+
+static bool smart_idle = true;
+module_param(smart_idle, bool, 0444);
+MODULE_PARM_DESC(smart_idle, "let the firmware predict idle periods and power off early (default on, as macOS)");
+
+static const u32 fw27_smart_idle_weights[8] = {
+	0x3f800000, 0x3f4ccccd, 0x3e4ccccd, 0x3f666666,
+	0x3dcccccd, 0x3e800000, 0x3f333333, 0x3f666666,
+};
+
 static void fw27_region_c(struct fw27_region_c *c, const struct agx_board *board)
 {
+	unsigned int i;
+
 	memset(c, 0, sizeof(*c));
-	c->unk_24 = cpu_to_le32(4096);
+	c->relaxed_cl_kill_ms = cpu_to_le32(3000);
 	c->idle_enable = cpu_to_le32(1);
+	c->smart_idle = cpu_to_le32(smart_idle);
+	c->unk_38 = cpu_to_le32(1);
+	c->unk_40 = cpu_to_le32(120);
 	c->unk_58 = cpu_to_le16(U16_MAX);
 	c->unk_5a = cpu_to_le16(40);
 	c->unk_5c = cpu_to_le16(U16_MAX);
@@ -314,16 +332,26 @@ static void fw27_region_c(struct fw27_region_c *c, const struct agx_board *board
 	c->unk_8c = cpu_to_le32(1000);
 	c->unk_90 = cpu_to_le32(1000);
 	c->unk_9c = cpu_to_le32(1000);
+	c->smart_idle_standby_us = cpu_to_le32(1250);
+	for (i = 0; i < ARRAY_SIZE(fw27_smart_idle_weights); i++)
+		c->smart_idle_weights[i] = cpu_to_le32(fw27_smart_idle_weights[i]);
+	c->smart_idle_reset_iterations = cpu_to_le32(6);
 	c->unk_7f0 = cpu_to_le32(1);
 	c->unk_7f4 = cpu_to_le32(1);
-	c->unk_99c[0] = cpu_to_le32(32);
-	c->unk_99c[1] = cpu_to_le32(8);
-	c->unk_99c[2] = cpu_to_le32(256);
-	c->unk_99c[3] = cpu_to_le32(1);
-	c->off_delay_ms = cpu_to_le32(40);
-	c->unk_9cc[0] = cpu_to_le32(64);
-	c->unk_9cc[1] = cpu_to_le32(64);
-	c->unk_9cc[2] = cpu_to_le32(2);
+	c->unk_7f8[0] = cpu_to_le32(100);
+	c->unk_7f8[1] = cpu_to_le32(100);
+	c->progress_check_3d = cpu_to_le32(40);
+	c->progress_check_ta = cpu_to_le32(10);
+	c->progress_check_cl = cpu_to_le32(250);
+	c->unk_9a8 = cpu_to_le32(1);
+	c->idle_off_delay_ms = cpu_to_le32(idle_off_ms);
+	c->fender_off_delay_ms = cpu_to_le32(40);
+	c->early_wake_ms = cpu_to_le32(5);
+	c->cl_switch_timeout = cpu_to_le32(40);
+	c->cl_kill_timeout = cpu_to_le32(50);
+	c->cdm_switch_timeout = cpu_to_le32(1);
+	c->fragment_kill_timeout = cpu_to_le32(50);
+	c->unk_e0c = cpu_to_le32(250);
 	c->fault_control = cpu_to_le32(fault_control);
 	c->unk_e30 = cpu_to_le32(1);
 }
