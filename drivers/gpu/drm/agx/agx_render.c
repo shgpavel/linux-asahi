@@ -63,7 +63,6 @@ static_assert(AGX_CLIENT_BASE + AGX_CLIENT_SLOTS * AGX_CLIENT_STRIDE <= AGX_RDR_
 #define AGX_RDR_RUNS		2
 #define AGX_RDR_GUARD		0xa5a5a5a5
 #define AGX_RDR_SHOWN		8
-#define AGX_TVB_GROWTH		3
 #define AGX_CONTROL_MSG_MAX	0x40
 #define AGX_RDR_TA_RECORD	4
 #define AGX_RDR_FRAGMENT_RECORD	8
@@ -169,6 +168,15 @@ MODULE_PARM_DESC(render_records, "TA and 3D microsequences point at the firmware
 static unsigned int tvb_shrink_ms = 5000;
 module_param(tvb_shrink_ms, uint, 0644);
 MODULE_PARM_DESC(tvb_shrink_ms, "return a GPU context's grown tiler blocks after it has been idle this long (default 5000; 0 never)");
+
+static unsigned int tvb_growth = 9;
+module_param(tvb_growth, uint, 0644);
+MODULE_PARM_DESC(tvb_growth, "factor a tiler pool grows by on each firmware request, and how far ahead its reserve is kept (2 to 16, default 9)");
+
+static u32 agx_tvb_growth(void)
+{
+	return clamp(READ_ONCE(tvb_growth), 2U, 16U);
+}
 
 static bool sync_grow;
 module_param(sync_grow, bool, 0444);
@@ -483,7 +491,7 @@ void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c, atomic_t *busy
 	u32 keep = c->initial_blocks, backed, n;
 	struct agx_rfw *f;
 
-	if (!tvb_shrink_ms || !c->free || READ_ONCE(c->backed) <= keep * AGX_TVB_GROWTH ||
+	if (!tvb_shrink_ms || !c->free || READ_ONCE(c->backed) <= keep * agx_tvb_growth() ||
 	    !time_after(jiffies, idle_since + msecs_to_jiffies(tvb_shrink_ms)))
 		return;
 	mutex_lock(&adev->render_lock);
@@ -515,7 +523,7 @@ void agx_rctx_reserve(struct agx_device *adev, struct agx_rctx *c)
 
 	mutex_lock(&adev->render_lock);
 	backed = c->backed;
-	want = min_t(u32, c->blocks * AGX_TVB_GROWTH, c->max_blocks);
+	want = min_t(u32, c->blocks * agx_tvb_growth(), c->max_blocks);
 	mutex_unlock(&adev->render_lock);
 	for (n = backed; n < want; n++)
 		if (c->alloc(c->alloc_ctx, agx_rctx_block_va(c, n), AGX_TVB_BLOCK_SIZE,
@@ -531,7 +539,7 @@ void agx_rctx_reserve(struct agx_device *adev, struct agx_rctx *c)
 
 static u32 agx_rctx_grow(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f)
 {
-	u32 old = c->blocks, n = min_t(u32, old * AGX_TVB_GROWTH, c->backed), i;
+	u32 old = c->blocks, n = min_t(u32, old * agx_tvb_growth(), c->backed), i;
 
 	if (agx_rd32(f->low + AGX_TVB_CONTROL) != old || agx_rd32(f->low + AGX_TVB_CONTROL + 4) != old) {
 		dev_err(adev->dev, "tiler pool %u: block counts %u/%u, not %u\n", c->id,
@@ -572,7 +580,7 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 		now = agx_rctx_grow(adev, c, f);
 		backed = c->backed;
 		max = c->max_blocks;
-		if (c->reserve_wanted && backed < min_t(u32, now * AGX_TVB_GROWTH, max))
+		if (c->reserve_wanted && backed < min_t(u32, now * agx_tvb_growth(), max))
 			c->reserve_wanted(c->alloc_ctx);
 	}
 	adev->fw->ops->grow_reply(msg, r, now > old);
