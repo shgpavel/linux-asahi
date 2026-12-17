@@ -173,6 +173,12 @@ static int agx_subpipes_show(struct seq_file *m, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(agx_subpipes);
 
+static int agx_tvb_show(struct seq_file *m, void *unused)
+{
+	return agx_render_tvb(m, m->private);
+}
+DEFINE_SHOW_ATTRIBUTE(agx_tvb);
+
 static int agx_channels_debug_show(struct seq_file *m, void *unused)
 {
 	static const u32 stages[] = { AGX_STAGE_TA, AGX_STAGE_FRAGMENT, AGX_STAGE_COMPUTE };
@@ -1548,6 +1554,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	debugfs_create_file("rx", 0400, adev->debugfs, adev, &agx_rx_fops);
 	debugfs_create_file("objects", 0400, adev->debugfs, adev, &agx_objects_fops);
 	debugfs_create_file("subpipes", 0400, adev->debugfs, adev, &agx_subpipes_fops);
+	debugfs_create_file("tvb", 0400, adev->debugfs, adev, &agx_tvb_fops);
 	debugfs_create_file("channels", 0400, adev->debugfs, adev, &agx_channels_debug_fops);
 	debugfs_create_file("recovery", 0600, adev->debugfs, adev, &agx_recovery_fops);
 	adev->status_blob.data = adev->status_b;
