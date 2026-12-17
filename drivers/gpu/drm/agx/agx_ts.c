@@ -68,8 +68,10 @@ int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 
 	if (!ret && first + mapped != last)
 		ret = -EINVAL;
 	if (ret) {
-		if (mapped)
+		if (mapped) {
 			agx_space_unmap(&adev->fw_space, ts->va, mapped * AGX_UAT_PAGE);
+			agx_uat_flush_global(ts->va, mapped * AGX_UAT_PAGE);
+		}
 		drm_mm_remove_node(&ts->node);
 		goto unlock;
 	}
@@ -98,9 +100,9 @@ static void agx_ts_release(struct kref *ref)
 
 	mutex_lock(&adev->arena_lock);
 	agx_space_unmap(&adev->fw_space, ts->va, ts->size);
+	agx_uat_flush_global(ts->va, ts->size);
 	drm_mm_remove_node(&ts->node);
 	mutex_unlock(&adev->arena_lock);
-	agx_ts_flush();
 	drm_gem_object_put(ts->obj);
 	kfree(ts);
 }

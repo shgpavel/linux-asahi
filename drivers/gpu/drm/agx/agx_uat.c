@@ -4,6 +4,9 @@
 #include <linux/string.h>
 #include <linux/xarray.h>
 
+#include <asm/barrier.h>
+#include <asm/tlbflush.h>
+
 #include "agx_uat.h"
 
 #define AGX_UAT_LEAF	2
@@ -19,6 +22,7 @@ void agx_uat_init(struct agx_uat *uat)
 	mutex_init(&uat->lock);
 	xa_init(&uat->tables);
 	uat->nr_tables = 0;
+	uat->leaf = 0;
 }
 
 static u64 *agx_uat_cpu(struct agx_uat *uat, u64 pa)
@@ -137,7 +141,7 @@ static int agx_space_map_locked(struct agx_space *s, u64 va, u64 pa, u64 size, u
 	int ret;
 
 	if (!size || (va | pa | size) & (AGX_UAT_PAGE - 1) || va + size < va ||
-	    (pa + size - 1) & ~AGX_UAT_OAS || prot & (AGX_PTE_ADDR | AGX_PTE_VALID))
+	    (pa + size - 1) & ~AGX_UAT_OAS || prot & (AGX_PTE_ADDR | AGX_PTE_VALID | AGX_PTE_NG))
 		return -EINVAL;
 
 	for (off = 0; off < size; off += AGX_UAT_PAGE) {
@@ -148,7 +152,7 @@ static int agx_space_map_locked(struct agx_space *s, u64 va, u64 pa, u64 size, u
 			return ret;
 		if (*pte)
 			return -EEXIST;
-		*pte = (pa + off) | prot | AGX_PTE_VALID;
+		*pte = (pa + off) | prot | s->uat->leaf | AGX_PTE_VALID;
 	}
 	return 0;
 }
@@ -249,4 +253,16 @@ int agx_space_translate(struct agx_space *s, u64 va, u64 *pa)
 	ret = agx_space_translate_locked(s, va, pa);
 	mutex_unlock(&s->uat->lock);
 	return ret;
+}
+
+void agx_uat_flush_global(u64 va, u64 size)
+{
+	u64 off;
+
+	wmb();
+	dsb(sy);
+	for (off = 0; off < size; off += AGX_UAT_PAGE)
+		__tlbi(vaae1os, ((va + off) >> 12) & GENMASK_ULL(43, 0));
+	dsb(sy);
+	isb();
 }
