@@ -78,6 +78,17 @@ static void agx_rtkit_message(void *cookie, u8 ep, u64 msg)
 	dev_info_ratelimited(adev->dev, "endpoint %#x sent %#018llx\n", ep, msg);
 }
 
+static bool agx_rtkit_message_early(void *cookie, u8 ep, u64 msg)
+{
+	struct agx_device *adev = cookie;
+
+	if (ep != AGX_EP_FIRMWARE || !READ_ONCE(adev->registered))
+		return false;
+	atomic_inc(&adev->messages);
+	agx_uapi_kick(adev);
+	return true;
+}
+
 static bool agx_in_region(struct agx_device *adev, enum agx_region region,
 			  dma_addr_t iova, size_t size)
 {
@@ -116,6 +127,7 @@ static const struct apple_rtkit_ops agx_rtkit_ops = {
 	.quirks = APPLE_RTKIT_QUIRK_EARLY_CRASHLOG,
 	.crashed = agx_rtkit_crashed,
 	.recv_message = agx_rtkit_message,
+	.recv_message_early = agx_rtkit_message_early,
 	.shmem_setup = agx_rtkit_shmem_setup,
 	.shmem_destroy = agx_rtkit_shmem_destroy,
 };
