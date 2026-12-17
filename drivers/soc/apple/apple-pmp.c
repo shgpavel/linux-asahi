@@ -3,15 +3,19 @@
 #include <linux/bitfield.h>
 #include <linux/dma-mapping.h>
 #include <linux/io.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
+#include <linux/soc/apple/pmp.h>
 #include <linux/soc/apple/rtkit.h>
+#include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define PMP_EP			0x20
 #define PMP_CPU_CONTROL		0x44
@@ -31,6 +35,12 @@
 #define PMP_DESC_LEN		0x4c
 #define PMP_DONE_ACK		8
 #define PMP_MAX_KEYS		4096
+
+#define PMP_EVENT_ENABLES	2
+#define PMP_EVENT_REQUEST	BIT(1)
+#define PMP_VOTE_TICK_MS	20
+#define PMP_VOTE_WINDOW		5
+#define PMP_VOTE_HOLD_MS	80
 
 #define PMP_FOURCC(a, b, c, d)	((u32)(a) << 24 | (u32)(b) << 16 | (u32)(c) << 8 | (u32)(d))
 
@@ -65,7 +75,130 @@ struct apple_pmp {
 	unsigned int nsizes;
 	unsigned int adverts;
 	unsigned int unknown;
+	void __iomem *perf_vote;
+	void __iomem *events;
+	spinlock_t busy_lock;
+	struct delayed_work vote_work;
+	u64 busy_since, busy_ns, hot_until;
+	u64 window[PMP_VOTE_WINDOW];
+	unsigned int slot;
+	u32 saved_events[PMP_EVENT_ENABLES];
+	u32 vote;
+	bool busy, ticking, started;
 };
+
+static struct apple_pmp *gpu_pmp;
+
+static int gpu_vote_set(const char *text, const struct kernel_param *kp)
+{
+	unsigned int v;
+	int ret = kstrtouint(text, 0, &v);
+
+	if (ret)
+		return ret;
+	if (v > 0x3f || (v & 0xf) > 5)
+		return -EINVAL;
+	WRITE_ONCE(*(unsigned int *)kp->arg, v);
+	return 0;
+}
+
+static const struct kernel_param_ops gpu_vote_ops = {
+	.set = gpu_vote_set,
+	.get = param_get_uint,
+};
+
+static unsigned int gpu_vote = 0x35;
+module_param_cb(gpu_vote, &gpu_vote_ops, &gpu_vote, 0644);
+MODULE_PARM_DESC(gpu_vote, "memory/fabric vote while the GPU is busy: low nibble DCS 0..5, high nibble SoC 0..3 (0 = off, default 0x35)");
+
+static unsigned int gpu_vote_percent = 40;
+module_param(gpu_vote_percent, uint, 0644);
+MODULE_PARM_DESC(gpu_vote_percent, "GPU busy share of a 100 ms window that raises the vote (default 40)");
+
+static void pmp_vote_write(struct apple_pmp *pmp, u32 value)
+{
+	unsigned int i;
+
+	if (value == pmp->vote)
+		return;
+	if (!pmp->started) {
+		writel(0, pmp->perf_vote);
+		readl(pmp->perf_vote);
+		for (i = 0; i < PMP_EVENT_ENABLES; i++) {
+			u32 old = readl(pmp->events + 4 * i);
+
+			pmp->saved_events[i] = old & PMP_EVENT_REQUEST;
+			writel(old | PMP_EVENT_REQUEST, pmp->events + 4 * i);
+			readl(pmp->events + 4 * i);
+		}
+		pmp->started = true;
+	}
+	writel(value, pmp->perf_vote);
+	readl(pmp->perf_vote);
+	pmp->vote = value;
+}
+
+static void pmp_vote_work(struct work_struct *work)
+{
+	struct apple_pmp *pmp = container_of(to_delayed_work(work), struct apple_pmp, vote_work);
+	u64 now = ktime_get_ns(), sum = 0, need;
+	unsigned int i, percent = READ_ONCE(gpu_vote_percent);
+	unsigned long flags;
+	bool hot, busy;
+	u32 want;
+
+	spin_lock_irqsave(&pmp->busy_lock, flags);
+	if (pmp->busy) {
+		pmp->busy_ns += now - pmp->busy_since;
+		pmp->busy_since = now;
+	}
+	pmp->window[pmp->slot] = pmp->busy_ns;
+	pmp->busy_ns = 0;
+	pmp->slot = (pmp->slot + 1) % PMP_VOTE_WINDOW;
+	busy = pmp->busy;
+	spin_unlock_irqrestore(&pmp->busy_lock, flags);
+
+	for (i = 0; i < PMP_VOTE_WINDOW; i++)
+		sum += pmp->window[i];
+	need = (u64)percent * PMP_VOTE_WINDOW * PMP_VOTE_TICK_MS * NSEC_PER_MSEC / 100;
+	hot = sum && sum >= need;
+	if (hot)
+		pmp->hot_until = now + PMP_VOTE_HOLD_MS * NSEC_PER_MSEC;
+	want = (hot || now < pmp->hot_until) ? READ_ONCE(gpu_vote) : 0;
+	pmp_vote_write(pmp, want);
+
+	spin_lock_irqsave(&pmp->busy_lock, flags);
+	if (want || pmp->busy || busy || sum)
+		mod_delayed_work(system_wq, &pmp->vote_work, msecs_to_jiffies(PMP_VOTE_TICK_MS));
+	else
+		pmp->ticking = false;
+	spin_unlock_irqrestore(&pmp->busy_lock, flags);
+}
+
+void apple_pmp_gpu_busy(bool busy)
+{
+	struct apple_pmp *pmp = smp_load_acquire(&gpu_pmp);
+	unsigned long flags;
+	u64 now;
+
+	if (!pmp)
+		return;
+	now = ktime_get_ns();
+	spin_lock_irqsave(&pmp->busy_lock, flags);
+	if (busy && !pmp->busy) {
+		pmp->busy = true;
+		pmp->busy_since = now;
+	} else if (!busy && pmp->busy) {
+		pmp->busy = false;
+		pmp->busy_ns += now - pmp->busy_since;
+	}
+	if (busy && !pmp->ticking) {
+		pmp->ticking = true;
+		mod_delayed_work(system_wq, &pmp->vote_work, msecs_to_jiffies(PMP_VOTE_TICK_MS));
+	}
+	spin_unlock_irqrestore(&pmp->busy_lock, flags);
+}
+EXPORT_SYMBOL_GPL(apple_pmp_gpu_busy);
 
 static const char *const pmp_monitors[] = {
 	"dcs-monitor", "disp-monitor", "dispext0-monitor", "dispext1-monitor",
@@ -351,6 +484,17 @@ static int apple_pmp_probe(struct platform_device *pdev)
 	pmp->asc = devm_platform_ioremap_resource_byname(pdev, "asc");
 	if (IS_ERR(pmp->asc))
 		return PTR_ERR(pmp->asc);
+	if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "perf-vote") &&
+	    platform_get_resource_byname(pdev, IORESOURCE_MEM, "event-config")) {
+		pmp->perf_vote = devm_platform_ioremap_resource_byname(pdev, "perf-vote");
+		if (IS_ERR(pmp->perf_vote))
+			return PTR_ERR(pmp->perf_vote);
+		pmp->events = devm_platform_ioremap_resource_byname(pdev, "event-config");
+		if (IS_ERR(pmp->events))
+			return PTR_ERR(pmp->events);
+	}
+	spin_lock_init(&pmp->busy_lock);
+	INIT_DELAYED_WORK(&pmp->vote_work, pmp_vote_work);
 
 	if (of_property_read_u32(np, "apple,board-id", &v))
 		return dev_err_probe(dev, -EINVAL, "no board ID\n");
@@ -380,7 +524,9 @@ static int apple_pmp_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot start the PMP endpoint\n");
 
-	dev_info(dev, "PMP running\n");
+	if (pmp->perf_vote)
+		smp_store_release(&gpu_pmp, pmp);
+	dev_info(dev, "PMP running%s\n", pmp->perf_vote ? ", GPU memory/fabric vote enabled" : "");
 	return 0;
 }
 
