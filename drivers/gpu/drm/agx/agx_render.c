@@ -1163,6 +1163,38 @@ int agx_render_subpipes(struct seq_file *m, struct agx_device *adev)
 	return 0;
 }
 
+int agx_render_tvb(struct seq_file *m, struct agx_device *adev)
+{
+	struct agx_rfw *f;
+	struct agx_rctx *c;
+	int i, s;
+
+	mutex_lock(&adev->render_lock);
+	for (i = 0; i < ARRAY_SIZE(adev->rfw); i++) {
+		f = adev->rfw[i];
+		c = f ? f->rctx : NULL;
+		if (!c)
+			continue;
+		seq_printf(m, "pool %d: blocks %u backed %u max %u next scene %u\n", i, c->blocks,
+			   c->backed, c->max_blocks, c->next_scene);
+		seq_hex_dump(m, " manager ", DUMP_PREFIX_OFFSET, 16, 4, f->low + AGX_TVB_MANAGER, 0x100,
+			     false);
+		seq_hex_dump(m, " control ", DUMP_PREFIX_OFFSET, 16, 4, f->low + AGX_TVB_CONTROL, 0x100,
+			     false);
+		seq_hex_dump(m, " counter ", DUMP_PREFIX_OFFSET, 16, 4, f->counter, 0x40, false);
+		seq_hex_dump(m, " scene list ", DUMP_PREFIX_OFFSET, 16, 4, f->low + AGX_TVB_SCENE_LIST,
+			     0x40, false);
+		for (s = 0; s < 4; s++) {
+			seq_printf(m, " scene %d\n", s);
+			seq_hex_dump(m, "  ", DUMP_PREFIX_OFFSET, 16, 4,
+				     f->low + AGX_TVB_SCENES + s * AGX_TVB_SCENE_RECORD,
+				     AGX_TVB_SCENE_RECORD, false);
+		}
+	}
+	mutex_unlock(&adev->render_lock);
+	return 0;
+}
+
 static void agx_fw_show(struct agx_device *adev, const char *what, u64 va, size_t len)
 {
 	u8 buf[0x200];
