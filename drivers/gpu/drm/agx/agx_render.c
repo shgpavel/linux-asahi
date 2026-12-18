@@ -572,8 +572,18 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 		return -EINVAL;
 	mutex_lock(&adev->render_lock);
 	f = id < ARRAY_SIZE(adev->rfw) ? adev->rfw[id] : NULL;
-	if (f)
-		c = f->rctx;
+	c = f ? f->rctx : NULL;
+	if (c && c->context == r->context && c->hold && c->backed <= c->blocks &&
+	    c->blocks < c->max_blocks && c->hold(c->alloc_ctx)) {
+		void (*reserve_held)(void *ctx) = c->reserve_held;
+		void *held = c->alloc_ctx;
+
+		mutex_unlock(&adev->render_lock);
+		reserve_held(held);
+		mutex_lock(&adev->render_lock);
+		f = adev->rfw[id];
+	}
+	c = f ? f->rctx : NULL;
 	matched = c && c->context == r->context;
 	if (matched) {
 		old = c->blocks;
