@@ -157,6 +157,8 @@ struct agx_device {
 	spinlock_t flight_lock;
 	spinlock_t fence_lock;
 	struct list_head flight;
+	u32 nr_flight;
+	wait_queue_head_t flight_wq;
 	struct delayed_work done_work;
 	struct workqueue_struct *done_wq;
 	struct workqueue_struct *submit_wq;
