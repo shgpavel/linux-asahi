@@ -329,6 +329,25 @@ static bool agx_trace_partial(const void *e)
 	       agx_rd64(e + 0x14);
 }
 
+static bool agx_trace_noise(const void *e, u32 id)
+{
+	u64 a2 = agx_rd64(e + 0xc);
+
+	switch (id) {
+	case 0x105: case 0x106:
+	case 0x20a: case 0x20d: case 0x20e: case 0x20f: case 0x213: case 0x215: case 0x217:
+	case 0x21d: case 0x228: case 0x230: case 0x231: case 0x232: case 0x233: case 0x236:
+	case 0x237: case 0x249:
+		return true;
+	case 0x20b: case 0x20c:
+		return a2 == 6;
+	case 0x208:
+		return a2 == 0x3e8;
+	default:
+		return false;
+	}
+}
+
 static void agx_scan_trace(struct agx_device *adev, u32 read, u32 write)
 {
 	if (read >= AGX_TRACE_ENTRIES || write >= AGX_TRACE_ENTRIES)
@@ -337,7 +356,7 @@ static void agx_scan_trace(struct agx_device *adev, u32 read, u32 write)
 		const void *e = adev->trace_ring + read * AGX_TRACE_ENTRY;
 		u32 id = agx_rd32(e + 0x2c) & 0xffff;
 
-		if (adev->trace_hist && id != 0x105 && id != 0x106)
+		if (adev->trace_hist && !agx_trace_noise(e, id))
 			memcpy(adev->trace_hist + (adev->trace_kept++ % AGX_TRACE_HIST) * AGX_TRACE_ENTRY,
 			       e, AGX_TRACE_ENTRY);
 		if (!agx_trace_partial(e))
@@ -852,8 +871,18 @@ static enum drm_gpu_sched_stat agx_timedout_job(struct drm_sched_job *sj)
 		agx_cdm_released(adev, &job->args, &job->ticket, &s);
 		agx_cdm_report(adev, &job->args, &s, "timed out");
 	}
-	if (agx_dump_on_timeout)
+	if (agx_dump_on_timeout) {
+		static unsigned long last_trace;
+
 		agx_rx_report(adev);
+		if (!last_trace || time_after(jiffies, last_trace + 30 * HZ)) {
+			last_trace = jiffies;
+			spin_lock(&adev->flight_lock);
+			agx_drain_rx(adev);
+			spin_unlock(&adev->flight_lock);
+			agx_render_trace(adev);
+		}
+	}
 
 	spin_lock(&adev->flight_lock);
 	if (!list_empty(&job->flight)) {

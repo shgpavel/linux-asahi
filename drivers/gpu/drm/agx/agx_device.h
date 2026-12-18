@@ -72,7 +72,7 @@ enum agx_rx {
 #define AGX_TRACE_RING_SIZE	0xc000
 #define AGX_TRACE_ENTRIES	512
 #define AGX_TRACE_ENTRY		0x48
-#define AGX_TRACE_HIST		128
+#define AGX_TRACE_HIST		8192
 #define AGX_GROW_QUEUE		64
 #define AGX_LOG_RING_SIZE	0x2c000
 
