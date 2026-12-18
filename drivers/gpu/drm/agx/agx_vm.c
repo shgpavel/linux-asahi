@@ -164,6 +164,24 @@ static void agx_vm_reserve_wanted(void *ctx)
 		agx_vm_put(vm);
 }
 
+static bool agx_vm_hold(void *ctx)
+{
+	struct agx_vm *vm = ctx;
+
+	return kref_get_unless_zero(&vm->ref);
+}
+
+static void agx_vm_reserve_held(void *ctx)
+{
+	struct agx_vm *vm = ctx;
+
+	mutex_lock(&vm->lock);
+	if (vm->rctx)
+		agx_rctx_reserve(vm->adev, vm->rctx);
+	mutex_unlock(&vm->lock);
+	agx_vm_put(vm);
+}
+
 int agx_vm_compute(struct agx_vm *vm)
 {
 	int id, ret;
@@ -214,6 +232,8 @@ int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out)
 		return ret;
 	}
 	c->reserve_wanted = agx_vm_reserve_wanted;
+	c->hold = agx_vm_hold;
+	c->reserve_held = agx_vm_reserve_held;
 	c->free = agx_vm_unalloc;
 	vm->rctx = c;
 	*out = c;

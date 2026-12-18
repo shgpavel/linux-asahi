@@ -43,6 +43,8 @@ struct agx_rctx {
 	u32 backed;
 	u32 max_blocks;
 	void (*reserve_wanted)(void *ctx);
+	bool (*hold)(void *ctx);
+	void (*reserve_held)(void *ctx);
 	int (*free)(void *ctx, u64 va, size_t size);
 	u32 initial_blocks;
 	bool initialized;
