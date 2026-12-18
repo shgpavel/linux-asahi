@@ -54,9 +54,11 @@ bool agx_dump_on_timeout;
 module_param_named(dump_on_timeout, agx_dump_on_timeout, bool, 0644);
 MODULE_PARM_DESC(dump_on_timeout, "dump firmware and work state when a job times out (default off)");
 
-static unsigned int queue_depth = 2;
+static unsigned int queue_depth = 8;
 module_param(queue_depth, uint, 0644);
-MODULE_PARM_DESC(queue_depth, "jobs in flight per queue for queues created afterwards (2 default, at most 2)");
+MODULE_PARM_DESC(queue_depth, "jobs in flight per queue for queues created afterwards (8 default, at most 8)");
+
+#define AGX_FLIGHT_MAX	120
 
 static bool hang_recovery = true;
 module_param(hang_recovery, bool, 0644);
@@ -109,7 +111,11 @@ static void agx_job_finish(struct agx_job *job, int error)
 {
 	struct dma_fence *done = job->done;
 
-	list_del_init(&job->flight);
+	if (!list_empty(&job->flight)) {
+		list_del_init(&job->flight);
+		job->q->adev->nr_flight--;
+		wake_up(&job->q->adev->flight_wq);
+	}
 	agx_flight_note(job->q->adev);
 	agx_job_uncount(job);
 	if (error)
@@ -809,6 +815,7 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 
 	dma_fence_init(job->done, &agx_fence_ops, &adev->fence_lock, q->fence_context, ++q->seqno);
 	job->done_init = true;
+	wait_event_timeout(adev->flight_wq, READ_ONCE(adev->nr_flight) < AGX_FLIGHT_MAX, HZ);
 	down_read(&adev->publish_sem);
 	if (!error && (READ_ONCE(adev->wedged) || READ_ONCE(adev->crashed)))
 		error = -ENODEV;
@@ -839,6 +846,7 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 	job->published = jiffies;
 	spin_lock(&adev->flight_lock);
 	list_add_tail(&job->flight, &adev->flight);
+	adev->nr_flight++;
 	agx_flight_note(adev);
 	spin_unlock(&adev->flight_lock);
 	up_read(&adev->publish_sem);
@@ -1291,7 +1299,7 @@ static int agx_parse_render(struct agx_queue *q, struct agx_file *f, const void 
 		if (ret)
 			return ret;
 	}
-	a->exclusive = scratch > AGX_RDR_SCRATCH_HALF;
+	a->exclusive = scratch > AGX_RDR_SCRATCH_SLOT;
 	ret = agx_queue_render(q, scratch, a->exclusive);
 	if (ret)
 		return ret;
@@ -1575,6 +1583,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	mutex_init(&adev->queues_lock);
 	adev->recovery_culprit = U32_MAX;
 	init_rwsem(&adev->publish_sem);
+	init_waitqueue_head(&adev->flight_wq);
 	if (!adev->submit_wq || !adev->done_wq || !adev->grow_wq)
 		return -ENOMEM;
 	adev->next_uuid = AGX_FIRST_QUEUE_UUID;

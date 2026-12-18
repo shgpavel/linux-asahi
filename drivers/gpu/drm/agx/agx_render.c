@@ -815,7 +815,7 @@ int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratc
 	if (exclusive)
 		return agx_rlanes_back(l, 0, scratch);
 	for (i = 0; i < AGX_RENDER_WORKS; i++) {
-		ret = agx_rlanes_back(l, i * AGX_RDR_SCRATCH_HALF, scratch);
+		ret = agx_rlanes_back(l, i * AGX_RDR_SCRATCH_SLOT, scratch);
 		if (ret)
 			return ret;
 	}
@@ -828,7 +828,7 @@ static void agx_render_job(struct agx_render *j, const struct drm_asahi_cmd_rend
 	u32 uw = c->utile_width_px, uh = c->utile_height_px, samples = c->samples;
 	u32 layers = c->layers;
 	u64 tilemap, tpc, meta = l->meta_va + (u64)slot * AGX_META_SIZE;
-	u64 scratch = l->scratch_va + (exclusive ? 0 : (u64)slot * AGX_RDR_SCRATCH_HALF);
+	u64 scratch = l->scratch_va + (exclusive ? 0 : (u64)slot * AGX_RDR_SCRATCH_SLOT);
 
 	agx_render_geometry(c, &tilemap, &tpc);
 	memset(j, 0, sizeof(*j));
