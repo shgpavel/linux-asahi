@@ -305,6 +305,10 @@ static bool smart_idle = true;
 module_param(smart_idle, bool, 0444);
 MODULE_PARM_DESC(smart_idle, "let the firmware predict idle periods and power off early (default on, as macOS)");
 
+static unsigned int smart_idle_standby_us = 20000;
+module_param(smart_idle_standby_us, uint, 0444);
+MODULE_PARM_DESC(smart_idle_standby_us, "microseconds of standby smart idle allows per 8.33 ms prediction window (20000 default: no limit; macOS 1250)");
+
 static const u32 fw27_smart_idle_weights[8] = {
 	0x3f800000, 0x3f4ccccd, 0x3e4ccccd, 0x3f666666,
 	0x3dcccccd, 0x3e800000, 0x3f333333, 0x3f666666,
@@ -332,7 +336,7 @@ static void fw27_region_c(struct fw27_region_c *c, const struct agx_board *board
 	c->unk_8c = cpu_to_le32(1000);
 	c->unk_90 = cpu_to_le32(1000);
 	c->unk_9c = cpu_to_le32(1000);
-	c->smart_idle_standby_us = cpu_to_le32(1250);
+	c->smart_idle_standby_us = cpu_to_le32(smart_idle_standby_us);
 	for (i = 0; i < ARRAY_SIZE(fw27_smart_idle_weights); i++)
 		c->smart_idle_weights[i] = cpu_to_le32(fw27_smart_idle_weights[i]);
 	c->smart_idle_reset_iterations = cpu_to_le32(6);
