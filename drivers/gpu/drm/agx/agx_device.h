@@ -152,7 +152,12 @@ struct agx_device {
 	u32 nr_works;
 	unsigned long vm_slots;
 	unsigned long queue_events;
+	u64 slot_lane[128];
+	struct dma_fence *lease_fence;
+	u64 lease_context;
+	u64 lease_seqno;
 	unsigned long events_held;
+	unsigned long events_lost;
 	u32 next_uuid;
 	spinlock_t flight_lock;
 	spinlock_t fence_lock;

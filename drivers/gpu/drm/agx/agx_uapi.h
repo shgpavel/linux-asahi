@@ -61,6 +61,7 @@ struct agx_queue {
 	struct agx_rlanes *rlanes;
 	unsigned int next_work;
 	unsigned int event;
+	unsigned int holders;
 	struct drm_gpu_scheduler sched;
 	struct drm_sched_entity entity;
 	struct mutex submit_lock;
@@ -93,6 +94,7 @@ struct agx_job {
 	struct agx_ts *ts[4];
 	u16 barrier[2];
 	bool render;
+	bool leased;
 	struct list_head flight;
 	unsigned long published;
 	bool counted;

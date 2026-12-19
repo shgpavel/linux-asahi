@@ -48,7 +48,6 @@ static_assert(AGX_CLIENT_BASE + AGX_CLIENT_SLOTS * AGX_CLIENT_STRIDE <= AGX_RDR_
 #define AGX_RP_TABLE		(AGX_RP_DIRECTORY + 0x408000ULL)
 #define AGX_RP_BUFFERS		(AGX_RP_TABLE + 0x18000ULL)
 #define AGX_RP_LANES		0x8000000ULL
-#define AGX_RP_NR_LANES		32
 #define AGX_RDR_NR_BUFFERS	8
 #define AGX_RDR_BUFFER_STRIDE	0x208000
 #define AGX_RDR_BUFFER_PAGES	512
@@ -630,27 +629,35 @@ void agx_rlanes_unmap(struct agx_rlanes *l)
 
 	if (!c->free)
 		return;
+	clear_bit(l->window, &c->windows);
 	c->free(c->alloc_ctx, l->meta_va, AGX_META_SIZE * AGX_RENDER_WORKS);
 	c->free(c->alloc_ctx, l->scratch_va, AGX_RP_LANES_STRIDE - AGX_RP_SCRATCH);
 	l->meta = NULL;
 	bitmap_zero(l->scratch_backed, AGX_RDR_SCRATCH_PAGES);
 }
 
-int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,
-		    u32 uuid_ta, u32 uuid_fragment)
+void agx_rlanes_events(struct agx_rlanes *l, u32 index)
+{
+	l->ta.event = AGX_LANE_EVENT_TA(index);
+	l->fragment.event = AGX_LANE_EVENT_FRAGMENT(index);
+}
+
+int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 slot,
+		    u32 index, u32 uuid_ta, u32 uuid_fragment)
 {
 	struct agx_rwork_store *reuse;
 	int view = agx_rdr_view(adev, "render_alias", render_alias);
-	u64 window = c->private + AGX_RP_LANES + (u64)index * AGX_RP_LANES_STRIDE;
+	u64 window = c->private + AGX_RP_LANES + (u64)slot * AGX_RP_LANES_STRIDE;
 	unsigned int i, first;
 	int ret;
 
 	if (view < 0)
 		return view;
-	if (index >= AGX_RP_NR_LANES)
+	if (slot >= AGX_RP_NR_LANES)
 		return -EINVAL;
 	memset(l, 0, sizeof(*l));
 	l->rctx = c;
+	l->window = slot;
 	l->uuids[0] = uuid_ta;
 	l->uuids[1] = uuid_fragment;
 	l->meta_va = window;
@@ -1076,6 +1083,12 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 		adev->render_epochs[s] = t->epochs[s];
 	}
 	dsb(sy);
+	for (s = 0; s < 2; s++) {
+		struct agx_lane *lane = agx_rdr_lane(l, s);
+
+		lane->last_slot = lane->event;
+		WRITE_ONCE(adev->slot_lane[lane->event], lane->queue_va);
+	}
 	w->used = true;
 	l->fragment.last = hw.fragment.stamp;
 	l->fragment.waitable = true;
@@ -1366,7 +1379,8 @@ static int agx_rdr_setup(struct agx_device *adev)
 	ret = agx_rctx_init(adev, &r->rctx, &adev->ctx1_low, agx_rdr_client_alloc, adev,
 			    AGX_RDR_PRIVATE, AGX_RDR_PRIVATE + AGX_RENDER_PRIVATE_SIZE, AGX_RDR_CONTEXT,
 			    AGX_RDR_POOL_ID) ?:
-	      agx_rlanes_init(adev, &r->lanes, &r->rctx, 0, AGX_RDR_UUID_TA, AGX_RDR_UUID_FRAGMENT);
+	      agx_rlanes_init(adev, &r->lanes, &r->rctx, 0, 0, AGX_RDR_UUID_TA,
+			      AGX_RDR_UUID_FRAGMENT);
 	if (ret)
 		return ret;
 	dev_info(adev->dev, "render views: Work alias %s, tiler page list %s; %u tiler blocks\n",
