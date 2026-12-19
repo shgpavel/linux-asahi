@@ -450,6 +450,8 @@ int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 	isb();
 	writel(t->epoch, adev->sgx + tail);
 	dsb(sy);
+	l->last_slot = l->event;
+	WRITE_ONCE(adev->slot_lane[l->event], l->queue_va);
 	l->published++;
 	l->head = t->head;
 	l->last = t->stamp;

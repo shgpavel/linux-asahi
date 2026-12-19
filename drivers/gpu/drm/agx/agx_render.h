@@ -13,6 +13,7 @@ struct seq_file;
 
 #define AGX_RENDER_WORKS	8
 #define AGX_RP_LANES_STRIDE	0x800000ULL
+#define AGX_RP_NR_LANES		32
 #define AGX_RP_SCRATCH		(0x14000ULL * AGX_RENDER_WORKS)
 #define AGX_RDR_SCRATCH_PAGES	((AGX_RP_LANES_STRIDE - AGX_RP_SCRATCH) / 0x4000)
 #define AGX_RDR_SCRATCH_SLOT	(((AGX_RP_LANES_STRIDE - AGX_RP_SCRATCH) / AGX_RENDER_WORKS) & ~0x3fffULL)
@@ -47,6 +48,7 @@ struct agx_rctx {
 	void (*reserve_held)(void *ctx);
 	int (*free)(void *ctx, u64 va, size_t size);
 	u32 initial_blocks;
+	unsigned long windows;
 	bool initialized;
 };
 
@@ -61,6 +63,7 @@ struct agx_rwork {
 
 struct agx_rlanes {
 	struct agx_rctx *rctx;
+	u32 window;
 	struct agx_lane ta;
 	struct agx_lane fragment;
 	struct agx_rwork work[AGX_RENDER_WORKS];
@@ -111,8 +114,9 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r);
 void agx_render_trace(struct agx_device *adev);
 int agx_render_subpipes(struct seq_file *m, struct agx_device *adev);
 int agx_render_tvb(struct seq_file *m, struct agx_device *adev);
-int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 index,
-		    u32 uuid_ta, u32 uuid_fragment);
+int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 window,
+		    u32 index, u32 uuid_ta, u32 uuid_fragment);
+void agx_rlanes_events(struct agx_rlanes *l, u32 index);
 void agx_rlanes_unmap(struct agx_rlanes *l);
 void agx_rlanes_retire(struct agx_device *adev, struct agx_rlanes *l);
 int agx_render_validate(const struct drm_asahi_cmd_render *cmd, u64 *scratch);

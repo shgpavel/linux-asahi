@@ -54,6 +54,7 @@ struct agx_lane {
 	u32 stamp0;
 	u32 head;
 	u32 last;
+	u32 last_slot;
 	bool waitable;
 	bool compute;
 	bool owned;
