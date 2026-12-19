@@ -730,6 +730,7 @@ static int agx_recover_once(struct agx_device *adev)
 		if (host) {
 			agx_channels_show(adev);
 			agx_reset_lanes(adev);
+			agx_render_reset(adev);
 			if (agx_reset_work_cursors(adev))
 				dev_warn(adev->dev, "work channel cursors did not reset\n");
 			adev->cdm_epoch = 0;
