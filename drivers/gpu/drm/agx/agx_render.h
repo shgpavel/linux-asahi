@@ -110,6 +110,7 @@ void agx_rctx_reserve(struct agx_device *adev, struct agx_rctx *c);
 void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c, atomic_t *busy,
 		     unsigned long idle_since);
 void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c);
+void agx_render_reset(struct agx_device *adev);
 int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r);
 void agx_render_trace(struct agx_device *adev);
 int agx_render_subpipes(struct seq_file *m, struct agx_device *adev);

@@ -474,6 +474,29 @@ int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space 
 	return ret;
 }
 
+void agx_render_reset(struct agx_device *adev)
+{
+	unsigned int i;
+
+	mutex_lock(&adev->render_lock);
+	for (i = 0; i < ARRAY_SIZE(adev->rfw); i++) {
+		struct agx_rfw *f = adev->rfw[i];
+		struct agx_rctx *c = f ? f->rctx : NULL;
+
+		if (!c)
+			continue;
+		c->submitted = 0;
+		c->counted = 0;
+		c->next_scene = 0;
+		c->initialized = false;
+		agx_rctx_support(adev, c, f);
+		agx_rctx_tvb_state(adev, c, f);
+		wmb();
+		agx_rdr_flush(c->context);
+	}
+	mutex_unlock(&adev->render_lock);
+}
+
 void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c)
 {
 	mutex_lock(&adev->render_lock);
