@@ -99,8 +99,8 @@ struct apple_mbox_hw {
 	unsigned int irq_bit_send_empty;
 };
 
-int apple_mbox_send(struct apple_mbox *mbox, const struct apple_mbox_msg msg,
-		    bool atomic)
+static int apple_mbox_send_one(struct apple_mbox *mbox, const struct apple_mbox_msg msg,
+			       bool atomic)
 {
 	unsigned long flags;
 	int ret;
@@ -144,10 +144,13 @@ int apple_mbox_send(struct apple_mbox *mbox, const struct apple_mbox_msg msg,
 		t = wait_for_completion_interruptible_timeout(
 			&mbox->tx_empty,
 			msecs_to_jiffies(APPLE_MBOX_TX_TIMEOUT));
-		if (t < 0)
-			return t;
-		else if (t == 0)
-			return -ETIMEDOUT;
+		if (t <= 0) {
+			spin_lock_irqsave(&mbox->tx_lock, flags);
+			if (!try_wait_for_completion(&mbox->tx_empty))
+				disable_irq_nosync(mbox->irq_send_empty);
+			spin_unlock_irqrestore(&mbox->tx_lock, flags);
+			return t < 0 ? t : -ETIMEDOUT;
+		}
 
 		spin_lock_irqsave(&mbox->tx_lock, flags);
 		mbox_ctrl = readl_relaxed(mbox->regs + mbox->hw->a2i_control);
@@ -160,6 +163,38 @@ int apple_mbox_send(struct apple_mbox *mbox, const struct apple_mbox_msg msg,
 	spin_unlock_irqrestore(&mbox->tx_lock, flags);
 
 	return 0;
+}
+
+static int apple_mbox_try_send(struct apple_mbox *mbox, const struct apple_mbox_msg msg)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&mbox->tx_lock, flags);
+	if (readl_relaxed(mbox->regs + mbox->hw->a2i_control) & mbox->hw->control_full) {
+		spin_unlock_irqrestore(&mbox->tx_lock, flags);
+		return -EBUSY;
+	}
+	writeq_relaxed(msg.msg0, mbox->regs + mbox->hw->a2i_send0);
+	writeq_relaxed(FIELD_PREP(APPLE_MBOX_MSG1_MSG, msg.msg1),
+		       mbox->regs + mbox->hw->a2i_send1);
+	spin_unlock_irqrestore(&mbox->tx_lock, flags);
+	return 0;
+}
+
+int apple_mbox_send(struct apple_mbox *mbox, const struct apple_mbox_msg msg,
+		    bool atomic)
+{
+	int ret;
+
+	if (atomic)
+		return apple_mbox_send_one(mbox, msg, true);
+	ret = apple_mbox_try_send(mbox, msg);
+	if (ret != -EBUSY)
+		return ret;
+	mutex_lock(&mbox->tx_mutex);
+	ret = apple_mbox_send_one(mbox, msg, false);
+	mutex_unlock(&mbox->tx_mutex);
+	return ret;
 }
 EXPORT_SYMBOL(apple_mbox_send);
 
@@ -362,6 +397,7 @@ static int apple_mbox_probe(struct platform_device *pdev)
 
 	spin_lock_init(&mbox->rx_lock);
 	spin_lock_init(&mbox->tx_lock);
+	mutex_init(&mbox->tx_mutex);
 	init_completion(&mbox->tx_empty);
 
 	irqname = devm_kasprintf(dev, GFP_KERNEL, "%s-recv", dev_name(dev));
