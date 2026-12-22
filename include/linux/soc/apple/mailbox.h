@@ -32,6 +32,7 @@ struct apple_mbox {
 	struct mutex tx_mutex;
 
 	struct completion tx_empty;
+	bool tx_armed;
 
 	/** Receive callback for incoming messages */
 	void (*rx)(struct apple_mbox *mbox, struct apple_mbox_msg msg, void *cookie);

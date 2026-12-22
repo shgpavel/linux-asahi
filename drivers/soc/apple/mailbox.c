@@ -137,19 +137,28 @@ static int apple_mbox_send_one(struct apple_mbox *mbox, const struct apple_mbox_
 			writel_relaxed(mbox->hw->irq_bit_send_empty,
 				       mbox->regs + mbox->hw->irq_ack);
 		}
-		enable_irq(mbox->irq_send_empty);
 		reinit_completion(&mbox->tx_empty);
+		mbox->tx_armed = true;
+		enable_irq(mbox->irq_send_empty);
 		spin_unlock_irqrestore(&mbox->tx_lock, flags);
 
 		t = wait_for_completion_interruptible_timeout(
 			&mbox->tx_empty,
 			msecs_to_jiffies(APPLE_MBOX_TX_TIMEOUT));
 		if (t <= 0) {
+			bool armed;
+
 			spin_lock_irqsave(&mbox->tx_lock, flags);
-			if (!try_wait_for_completion(&mbox->tx_empty))
+			armed = mbox->tx_armed;
+			if (armed) {
+				mbox->tx_armed = false;
 				disable_irq_nosync(mbox->irq_send_empty);
+			}
 			spin_unlock_irqrestore(&mbox->tx_lock, flags);
-			return t < 0 ? t : -ETIMEDOUT;
+			if (t < 0)
+				return t;
+			if (armed)
+				return -ETIMEDOUT;
 		}
 
 		spin_lock_irqsave(&mbox->tx_lock, flags);
@@ -210,8 +219,11 @@ static irqreturn_t apple_mbox_send_empty_irq(int irq, void *data)
 	 * it at the main controller again.
 	 */
 	spin_lock(&mbox->tx_lock);
-	disable_irq_nosync(mbox->irq_send_empty);
-	complete(&mbox->tx_empty);
+	if (mbox->tx_armed) {
+		mbox->tx_armed = false;
+		disable_irq_nosync(mbox->irq_send_empty);
+		complete(&mbox->tx_empty);
+	}
 	spin_unlock(&mbox->tx_lock);
 
 	return IRQ_HANDLED;
