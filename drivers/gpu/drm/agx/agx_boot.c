@@ -181,6 +181,22 @@ static const u64 *agx_pt_table(struct resource *r, const u64 *pt, u64 entry)
 	return pt + (pa - r->start) / sizeof(u64);
 }
 
+int agx_doorbell(struct agx_device *adev, u64 msg)
+{
+	ktime_t end = ktime_add_ms(ktime_get(), 2000);
+	int ret;
+
+	for (;;) {
+		ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL, msg, NULL, false);
+		if ((ret != -ETIMEDOUT && ret != -ERESTARTSYS && ret != -EINTR) ||
+		    ktime_after(ktime_get(), end))
+			break;
+		dev_warn_ratelimited(adev->dev, "doorbell send failed (%d), retrying\n", ret);
+		usleep_range(1000, 2000);
+	}
+	return ret;
+}
+
 int agx_fw_translate(struct agx_device *adev, u64 va, u64 *pa)
 {
 	struct resource *r = &adev->region[AGX_REGION_PAGETABLES];

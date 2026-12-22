@@ -1119,8 +1119,7 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 	l->published++;
 	c->next_scene++;
 	c->initialized = true;
-	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL,
-				       ops->work_kick(AGX_LANE_PRIORITY, AGX_STAGE_TA), NULL, false);
+	ret = agx_doorbell(adev, ops->work_kick(AGX_LANE_PRIORITY, AGX_STAGE_TA));
 out:
 	mutex_unlock(&adev->render_lock);
 	return ret;
