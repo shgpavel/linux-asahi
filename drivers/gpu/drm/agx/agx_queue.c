@@ -125,6 +125,18 @@ static void agx_lease_wake(struct agx_device *adev)
 	}
 }
 
+static void agx_lease_drop(struct agx_queue *q)
+{
+	struct agx_device *adev = q->adev;
+
+	lockdep_assert_held(&adev->flight_lock);
+	if (!q->event || q->holders || (q->lost && q->lost_gen == READ_ONCE(adev->reset_gen)))
+		return;
+	clear_bit(q->event, &adev->events_lost);
+	clear_bit(q->event, &adev->queue_events);
+	q->event = 0;
+}
+
 static void agx_lease_put(struct agx_job *job)
 {
 	struct agx_queue *q = job->q;
@@ -136,10 +148,7 @@ static void agx_lease_put(struct agx_job *job)
 	job->leased = false;
 	if (--q->holders)
 		return;
-	if (!q->lost) {
-		clear_bit(q->event, &adev->queue_events);
-		q->event = 0;
-	}
+	agx_lease_drop(q);
 	agx_lease_wake(adev);
 }
 
@@ -472,6 +481,8 @@ static void agx_done_work(struct work_struct *work)
 		else if (agx_job_released(adev, job))
 			agx_job_finish(job, 0);
 	}
+	if (crashed)
+		agx_lease_wake(adev);
 	if (!list_empty(&adev->flight))
 		queue_delayed_work(adev->done_wq, &adev->done_work, msecs_to_jiffies(AGX_POLL_MS));
 	spin_unlock(&adev->flight_lock);
@@ -707,6 +718,7 @@ static int agx_recover_once(struct agx_device *adev)
 	const struct agx_fw_ops *ops = adev->fw->ops;
 	unsigned int failed = 0, guilty_jobs = 0;
 	u32 reason, culprit, fault;
+	struct agx_queue *q;
 	bool took, host;
 	int ret;
 
@@ -754,11 +766,16 @@ static int agx_recover_once(struct agx_device *adev)
 	adev->recoveries++;
 	if (host) {
 		agx_release_quarantine(adev);
+		mutex_lock(&adev->queues_lock);
 		spin_lock(&adev->flight_lock);
+		list_for_each_entry(q, &adev->queues, node)
+			agx_lease_drop(q);
 		adev->queue_events &= ~adev->events_held;
 		adev->events_held = 0;
+		adev->events_lost = 0;
 		agx_lease_wake(adev);
 		spin_unlock(&adev->flight_lock);
+		mutex_unlock(&adev->queues_lock);
 		dev_warn(adev->dev, "GPU reset (%u jobs failed, every queue retired, recovery %u)\n",
 			 failed, adev->recoveries);
 	} else {
@@ -840,9 +857,7 @@ static bool agx_lease_stuck(struct agx_device *adev)
 	unsigned long all = GENMASK(AGX_QUEUE_EVENTS - 1, 1);
 	unsigned long taken = adev->queue_events & all;
 
-	if (taken & ~(adev->events_held | adev->events_lost))
-		return false;
-	return adev->events_held || taken != all;
+	return !(taken & ~(adev->events_held | adev->events_lost));
 }
 
 static bool agx_lease_get(struct agx_device *adev, struct agx_queue *q)
@@ -851,7 +866,7 @@ static bool agx_lease_get(struct agx_device *adev, struct agx_queue *q)
 
 	lockdep_assert_held(&adev->flight_lock);
 	if (q->holders)
-		return true;
+		return !adev->lease_fence;
 	for_each_clear_bit_from(i, &adev->queue_events, AGX_QUEUE_EVENTS)
 		if (agx_event_ok(adev, q, i))
 			break;
@@ -1258,12 +1273,10 @@ static void agx_queue_release(struct kref *ref)
 			 q->lane.uuid);
 	}
 	spin_lock(&adev->flight_lock);
-	if (q->event && !q->holders) {
+	agx_lease_drop(q);
+	if (q->event) {
 		clear_bit(q->event, &adev->events_lost);
-		if (q->lost && q->lost_gen == READ_ONCE(adev->reset_gen))
-			set_bit(q->event, &adev->events_held);
-		else
-			clear_bit(q->event, &adev->queue_events);
+		set_bit(q->event, &adev->events_held);
 		q->event = 0;
 	}
 	agx_lease_wake(adev);
