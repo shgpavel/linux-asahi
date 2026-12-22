@@ -150,6 +150,7 @@ static void agx_lease_put(struct agx_job *job)
 		return;
 	agx_lease_drop(q);
 	agx_lease_wake(adev);
+	wake_up(&adev->flight_wq);
 }
 
 static void agx_job_finish(struct agx_job *job, int error)
@@ -1224,16 +1225,19 @@ static void agx_queue_release(struct kref *ref)
 {
 	struct agx_queue *q = container_of(ref, struct agx_queue, ref);
 	struct agx_device *adev = q->adev;
+	unsigned int k;
 	bool destroyed;
 
+	drm_sched_entity_destroy(&q->entity);
+	for (k = 0; k < ARRAY_SIZE(q->last); k++)
+		if (q->last[k])
+			dma_fence_wait(q->last[k], false);
+	wait_event(adev->flight_wq, !READ_ONCE(q->holders));
 	mutex_lock(&adev->queues_lock);
 	list_del(&q->node);
 	mutex_unlock(&adev->queues_lock);
-	drm_sched_entity_destroy(&q->entity);
-	if (q->last) {
-		dma_fence_wait(q->last, false);
-		dma_fence_put(q->last);
-	}
+	for (k = 0; k < ARRAY_SIZE(q->last); k++)
+		dma_fence_put(q->last[k]);
 
 	drm_sched_fini(&q->sched);
 	destroyed = agx_queue_destroy_contexts(adev, q);
@@ -1664,6 +1668,8 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 			last = f;
 		else
 			fences[i] = f;
+		dma_fence_put(q->last[jobs[i]->render]);
+		q->last[jobs[i]->render] = dma_fence_get(f);
 		drm_sched_entity_push_job(&jobs[i]->base);
 	}
 	if (n > 1) {
@@ -1672,9 +1678,6 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 	}
 	array = NULL;
 	fences = NULL;
-	if (q->last)
-		dma_fence_put(q->last);
-	q->last = dma_fence_get(last);
 	mutex_unlock(&q->submit_lock);
 
 	for (i = 0; i < out; i++) {

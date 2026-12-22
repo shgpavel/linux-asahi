@@ -65,7 +65,7 @@ struct agx_queue {
 	struct drm_gpu_scheduler sched;
 	struct drm_sched_entity entity;
 	struct mutex submit_lock;
-	struct dma_fence *last;
+	struct dma_fence *last[2];
 	u64 fence_context;
 	u64 seqno;
 	bool lost;
