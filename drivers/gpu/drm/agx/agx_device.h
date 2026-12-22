@@ -213,6 +213,7 @@ int agx_compute(struct agx_device *adev);
 int agx_dispatch(struct agx_device *adev);
 int agx_render(struct agx_device *adev);
 int agx_fw_translate(struct agx_device *adev, u64 va, u64 *pa);
+int agx_doorbell(struct agx_device *adev, u64 msg);
 u64 agx_fw_text(struct agx_device *adev);
 int agx_reset_work_cursors(struct agx_device *adev);
 extern const struct drm_driver agx_drm_driver;

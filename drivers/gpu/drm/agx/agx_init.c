@@ -729,8 +729,7 @@ int agx_control(struct agx_device *adev)
 	msleep(AGX_CONTROL_SETTLE_MS);
 
 	start = ktime_get();
-	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL, ops->control_kick(), NULL,
-				       false);
+	ret = agx_doorbell(adev, ops->control_kick());
 	if (ret)
 		return ret;
 	for (;;) {
@@ -770,8 +769,7 @@ int agx_control_post(struct agx_device *adev, const void *msg, u32 *target)
 	writel(next, adev->sgx + AGX_CURSOR_TAIL_MMIO + AGX_CURSOR_CONTROL_TAIL);
 	if (target)
 		*target = next;
-	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL, adev->fw->ops->control_kick(),
-				       NULL, false);
+	ret = agx_doorbell(adev, adev->fw->ops->control_kick());
 out:
 	mutex_unlock(&adev->control_lock);
 	return ret;
@@ -862,8 +860,7 @@ int agx_barrier(struct agx_device *adev)
 	int ret;
 
 	start = ktime_get();
-	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL,
-				       ops->work_kick(0, AGX_STAGE_FRAGMENT), NULL, false);
+	ret = agx_doorbell(adev, ops->work_kick(0, AGX_STAGE_FRAGMENT));
 	if (ret)
 		return ret;
 	for (;;) {

@@ -696,8 +696,7 @@ static int agx_stop(struct agx_device *adev, bool *took)
 		return -EAGAIN;
 	*took = true;
 	count = ops->recovery_count(adev->status_b);
-	return apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL, ops->recovery_stop(count), NULL,
-					false) ?:
+	return agx_doorbell(adev, ops->recovery_stop(count)) ?:
 	       read_poll_timeout(ops->recovery_count, now, now != count, 50,
 				 AGX_RECOVERY_STOP_MS * USEC_PER_MSEC, false, adev->status_b) ?:
 	       agx_recovery_wait(adev, AGX_RECOVERY_STOPPED, AGX_RECOVERY_STOP_MS);
