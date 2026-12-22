@@ -61,6 +61,8 @@ static void agx_rtkit_crashed(void *cookie, const void *log, size_t size)
 	struct agx_device *adev = cookie;
 
 	WRITE_ONCE(adev->crashed, true);
+	if (READ_ONCE(adev->registered))
+		agx_uapi_kick(adev);
 	dev_err(adev->dev, "GPU firmware crashed, %zu-byte crash log\n", size);
 	if (log)
 		agx_dump_crashlog(adev, log, size);
