@@ -48,6 +48,7 @@ struct agx_rctx {
 	void (*reserve_held)(void *ctx);
 	int (*free)(void *ctx, u64 va, size_t size);
 	u32 initial_blocks;
+	u32 wanted;
 	unsigned long windows;
 	bool initialized;
 };
