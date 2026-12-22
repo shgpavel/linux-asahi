@@ -23,11 +23,13 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/sched.h>
 #include <linux/soc/apple/mailbox.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
@@ -174,12 +176,13 @@ static int apple_mbox_send_one(struct apple_mbox *mbox, const struct apple_mbox_
 	return 0;
 }
 
-static int apple_mbox_try_send(struct apple_mbox *mbox, const struct apple_mbox_msg msg)
+static int apple_mbox_try_send(struct apple_mbox *mbox, const struct apple_mbox_msg msg, u32 *ctrl)
 {
 	unsigned long flags;
 
 	spin_lock_irqsave(&mbox->tx_lock, flags);
-	if (readl_relaxed(mbox->regs + mbox->hw->a2i_control) & mbox->hw->control_full) {
+	*ctrl = readl_relaxed(mbox->regs + mbox->hw->a2i_control);
+	if (*ctrl & mbox->hw->control_full) {
 		spin_unlock_irqrestore(&mbox->tx_lock, flags);
 		return -EBUSY;
 	}
@@ -193,16 +196,22 @@ static int apple_mbox_try_send(struct apple_mbox *mbox, const struct apple_mbox_
 int apple_mbox_send(struct apple_mbox *mbox, const struct apple_mbox_msg msg,
 		    bool atomic)
 {
+	ktime_t start;
+	u32 ctrl;
 	int ret;
 
 	if (atomic)
 		return apple_mbox_send_one(mbox, msg, true);
-	ret = apple_mbox_try_send(mbox, msg);
+	ret = apple_mbox_try_send(mbox, msg, &ctrl);
 	if (ret != -EBUSY)
 		return ret;
+	start = ktime_get();
 	mutex_lock(&mbox->tx_mutex);
 	ret = apple_mbox_send_one(mbox, msg, false);
 	mutex_unlock(&mbox->tx_mutex);
+	dev_info_ratelimited(mbox->dev, "send FIFO full (%#x): %s waited %lld us for endpoint %#x message %#llx: %d\n",
+			     ctrl, current->comm, ktime_us_delta(ktime_get(), start), msg.msg1,
+			     msg.msg0, ret);
 	return ret;
 }
 EXPORT_SYMBOL(apple_mbox_send);
