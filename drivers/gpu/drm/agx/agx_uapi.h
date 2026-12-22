@@ -48,6 +48,7 @@ struct agx_vm {
 	atomic_t busy;
 	wait_queue_head_t idle;
 	struct work_struct topup;
+	struct work_struct reap;
 	unsigned long idle_since;
 };
 
@@ -104,6 +105,7 @@ struct agx_job {
 
 struct agx_file {
 	struct agx_device *adev;
+	bool closing;
 	struct xarray vms;
 	struct xarray queues;
 	struct xarray objects;
@@ -115,6 +117,7 @@ void agx_uapi_kick(struct agx_device *adev);
 
 struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kernel_end);
 void agx_vm_put(struct agx_vm *vm);
+void agx_vm_close(struct agx_vm *vm, struct drm_gem_object *obj);
 int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle, u64 offset,
 		u64 range, u64 addr);
 int agx_vm_client(struct agx_vm *vm, u64 *va);

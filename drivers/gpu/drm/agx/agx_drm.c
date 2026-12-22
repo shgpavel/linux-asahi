@@ -358,7 +358,72 @@ static void agx_drm_postclose(struct drm_device *drm, struct drm_file *file)
 	kfree(f);
 }
 
-DEFINE_DRM_GEM_FOPS(agx_fops);
+static int agx_drm_release(struct inode *inode, struct file *filp)
+{
+	struct drm_file *file = filp->private_data;
+	struct agx_file *f = file->driver_priv;
+
+	WRITE_ONCE(f->closing, true);
+	return drm_release(inode, filp);
+}
+
+static const struct file_operations agx_fops = {
+	.owner = THIS_MODULE,
+	.open = drm_open,
+	.release = agx_drm_release,
+	.unlocked_ioctl = drm_ioctl,
+	.compat_ioctl = drm_compat_ioctl,
+	.poll = drm_poll,
+	.read = drm_read,
+	.llseek = noop_llseek,
+	.get_unmapped_area = drm_gem_get_unmapped_area,
+	.mmap = drm_gem_mmap,
+	.fop_flags = FOP_UNSIGNED_OFFSET,
+};
+
+static void agx_gem_close(struct drm_gem_object *obj, struct drm_file *file)
+{
+	struct agx_file *f = file->driver_priv;
+	struct agx_vm *vm;
+	unsigned long id;
+
+	if (READ_ONCE(f->closing))
+		return;
+	for (id = 0;; id++) {
+		xa_lock(&f->vms);
+		vm = xa_find(&f->vms, &id, ULONG_MAX, XA_PRESENT);
+		if (vm)
+			kref_get(&vm->ref);
+		xa_unlock(&f->vms);
+		if (!vm)
+			return;
+		agx_vm_close(vm, obj);
+		agx_vm_put(vm);
+	}
+}
+
+static const struct drm_gem_object_funcs agx_gem_funcs = {
+	.free = drm_gem_shmem_object_free,
+	.close = agx_gem_close,
+	.print_info = drm_gem_shmem_object_print_info,
+	.pin = drm_gem_shmem_object_pin,
+	.unpin = drm_gem_shmem_object_unpin,
+	.get_sg_table = drm_gem_shmem_object_get_sg_table,
+	.vmap = drm_gem_shmem_object_vmap,
+	.vunmap = drm_gem_shmem_object_vunmap,
+	.mmap = drm_gem_shmem_object_mmap,
+	.vm_ops = &drm_gem_shmem_vm_ops,
+};
+
+static struct drm_gem_object *agx_gem_create_object(struct drm_device *drm, size_t size)
+{
+	struct drm_gem_shmem_object *shmem = kzalloc(sizeof(*shmem), GFP_KERNEL);
+
+	if (!shmem)
+		return ERR_PTR(-ENOMEM);
+	shmem->base.funcs = &agx_gem_funcs;
+	return &shmem->base;
+}
 
 const struct drm_driver agx_drm_driver = {
 	.driver_features = DRIVER_RENDER | DRIVER_GEM | DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
@@ -367,6 +432,7 @@ const struct drm_driver agx_drm_driver = {
 	.ioctls = agx_ioctls,
 	.num_ioctls = ARRAY_SIZE(agx_ioctls),
 	.fops = &agx_fops,
+	.gem_create_object = agx_gem_create_object,
 	DRM_GEM_SHMEM_DRIVER_OPS,
 	.name = "asahi",
 	.desc = "Apple AGX (T8132)",

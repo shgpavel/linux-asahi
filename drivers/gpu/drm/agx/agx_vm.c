@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/bitops.h>
+#include <linux/dma-fence-unwrap.h>
 #include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/scatterlist.h>
@@ -28,6 +29,7 @@ struct agx_alloc {
 struct agx_mapping {
 	struct list_head node;
 	struct drm_gem_object *obj;
+	struct dma_fence *closing;
 	u64 va;
 	u64 size;
 };
@@ -257,6 +259,104 @@ void agx_vm_client_put(struct agx_vm *vm, u64 va)
 	clear_bit((va - AGX_CLIENT_BASE) / AGX_CLIENT_STRIDE, vm->clients);
 }
 
+static void agx_vm_maps_put(struct list_head *maps)
+{
+	struct agx_mapping *m, *mt;
+
+	list_for_each_entry_safe(m, mt, maps, node) {
+		dma_fence_put(m->closing);
+		drm_gem_object_put(m->obj);
+		kfree(m);
+	}
+}
+
+static struct dma_fence *agx_vm_reap_closed(struct agx_vm *vm)
+{
+	struct agx_mapping *m, *mt;
+	struct dma_fence *wait = NULL;
+	LIST_HEAD(gone);
+
+	mutex_lock(&vm->lock);
+	list_for_each_entry_safe(m, mt, &vm->maps, node) {
+		if (!m->closing)
+			continue;
+		if (!dma_fence_is_signaled(m->closing)) {
+			if (!wait)
+				wait = dma_fence_get(m->closing);
+			continue;
+		}
+		if (!agx_space_unmap(&vm->low, m->va, m->size))
+			list_move(&m->node, &gone);
+	}
+	if (!list_empty(&gone))
+		agx_vm_flush(vm);
+	mutex_unlock(&vm->lock);
+	agx_vm_maps_put(&gone);
+	return wait;
+}
+
+static void agx_vm_reap(struct work_struct *work)
+{
+	struct agx_vm *vm = container_of(work, struct agx_vm, reap);
+	struct dma_fence *wait;
+
+	while ((wait = agx_vm_reap_closed(vm))) {
+		dma_fence_wait(wait, false);
+		dma_fence_put(wait);
+	}
+	agx_vm_put(vm);
+}
+
+static struct dma_fence *agx_vm_last(struct agx_vm *vm)
+{
+	struct dma_fence *all = dma_fence_get_stub(), *merged;
+	struct agx_device *adev = vm->adev;
+	struct agx_queue *q;
+	unsigned int i;
+
+	mutex_lock(&adev->queues_lock);
+	list_for_each_entry(q, &adev->queues, node) {
+		if (q->vm != vm)
+			continue;
+		mutex_lock(&q->submit_lock);
+		for (i = 0; all && i < ARRAY_SIZE(q->last); i++) {
+			if (!q->last[i])
+				continue;
+			merged = dma_fence_unwrap_merge(all, q->last[i]);
+			dma_fence_put(all);
+			all = merged;
+		}
+		mutex_unlock(&q->submit_lock);
+		if (!all)
+			break;
+	}
+	mutex_unlock(&adev->queues_lock);
+	return all;
+}
+
+void agx_vm_close(struct agx_vm *vm, struct drm_gem_object *obj)
+{
+	struct dma_fence *fence = agx_vm_last(vm), *wait;
+	struct agx_mapping *m;
+
+	if (!fence)
+		return;
+	mutex_lock(&vm->lock);
+	list_for_each_entry(m, &vm->maps, node)
+		if (m->obj == obj && !m->closing)
+			m->closing = dma_fence_get(fence);
+	mutex_unlock(&vm->lock);
+	dma_fence_put(fence);
+
+	wait = agx_vm_reap_closed(vm);
+	if (!wait)
+		return;
+	dma_fence_put(wait);
+	kref_get(&vm->ref);
+	if (!queue_work(system_unbound_wq, &vm->reap))
+		agx_vm_put(vm);
+}
+
 static int agx_vm_ttb(struct agx_vm *vm, bool on)
 {
 	struct resource *r = &vm->adev->region[AGX_REGION_TTBS];
@@ -274,15 +374,11 @@ static int agx_vm_ttb(struct agx_vm *vm, bool on)
 
 static void agx_vm_free(struct agx_vm *vm)
 {
-	struct agx_mapping *m, *mt;
 	struct agx_alloc *a, *at;
 
 	if (vm->rctx)
 		agx_rctx_fini(vm->adev, vm->rctx);
-	list_for_each_entry_safe(m, mt, &vm->maps, node) {
-		drm_gem_object_put(m->obj);
-		kfree(m);
-	}
+	agx_vm_maps_put(&vm->maps);
 	list_for_each_entry_safe(a, at, &vm->allocs, node) {
 		agx_backing_free(vm->adev, a->backing);
 		kfree(a);
@@ -323,6 +419,7 @@ struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kern
 	INIT_LIST_HEAD(&vm->maps);
 	init_waitqueue_head(&vm->idle);
 	INIT_WORK(&vm->topup, agx_vm_topup);
+	INIT_WORK(&vm->reap, agx_vm_reap);
 	vm->adev = adev;
 	vm->kernel_start = kernel_start;
 	vm->kernel_end = kernel_end;
@@ -417,6 +514,7 @@ static int agx_vm_clear(struct agx_vm *vm, u64 addr, u64 end)
 			spare->va = end;
 			spare->size = m_end - end;
 			spare->obj = m->obj;
+			spare->closing = dma_fence_get(m->closing);
 			drm_gem_object_get(m->obj);
 			list_add(&spare->node, &vm->maps);
 			spare = NULL;
@@ -434,10 +532,7 @@ static int agx_vm_clear(struct agx_vm *vm, u64 addr, u64 end)
 out:
 	kfree(spare);
 	agx_vm_flush(vm);
-	list_for_each_entry_safe(m, mt, &gone, node) {
-		drm_gem_object_put(m->obj);
-		kfree(m);
-	}
+	agx_vm_maps_put(&gone);
 	return ret;
 }
 
