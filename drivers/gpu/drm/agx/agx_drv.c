@@ -18,9 +18,9 @@
 #define AGX_SGX_ID		0xd04000
 #define AGX_REGION_ALIGN	SZ_16K
 
-static char *stop_at = "probe";
+static char *stop_at = "uapi";
 module_param(stop_at, charp, 0444);
-MODULE_PARM_DESC(stop_at, "probe: identify the GPU only; transport: start the firmware and stop after RTKit; init: also send the init graph; control: also the opening controls; flist, barrier: the first registration and barrier; compute, dispatch: kernel-built compute jobs; uapi: also register the render node");
+MODULE_PARM_DESC(stop_at, "probe: identify the GPU only; transport: start the firmware and stop after RTKit; init: also send the init graph; control: also the opening controls; flist, barrier: the first registration and barrier; compute, dispatch: kernel-built compute jobs; uapi: also register the render node (default)");
 
 static unsigned int boot_delay_ms;
 module_param(boot_delay_ms, uint, 0444);

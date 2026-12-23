@@ -12,9 +12,9 @@ config DRM_AGX
 	  C driver for the GPU of the Apple M4 (T8132, G16G) with the GPU
 	  firmware of macOS 27.0.1.
 
-	  agx.stop_at selects how far it brings the GPU up: the firmware,
-	  its init graph and opening controls, kernel-built compute jobs, and
-	  with agx.stop_at=uapi a render node (root only) that runs compute
-	  submissions.
+	  It registers a render node (root only) that runs compute and render
+	  jobs. For debugging, agx.stop_at ends the start earlier: after the
+	  firmware, its init graph, the opening controls or kernel-built
+	  compute jobs.
 
 	  If M is selected, the module will be called agx.
