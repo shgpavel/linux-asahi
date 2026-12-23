@@ -22,7 +22,6 @@
 #define AGX_WORKS_MAX		8192
 #define AGX_ALIAS_BASE		0x7100000000ULL
 #define AGX_LANE_CHANNEL	(AGX_LANE_PRIORITY * AGX_NR_STAGES + AGX_STAGE_COMPUTE)
-#define AGX_POOL_ID_MAX		59
 #define AGX_WORK_TAIL		0xc0
 #define AGX_SHARED_DUMP		0x60
 
@@ -298,7 +297,7 @@ int agx_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_all
 	unsigned int i;
 	int ret = 0;
 
-	if (id > AGX_POOL_ID_MAX || id >= ARRAY_SIZE(adev->pool_pages))
+	if (id >= ARRAY_SIZE(adev->pool_pages))
 		return -ENOSPC;
 	ret = alloc(ctx, AGX_POOL_DIRECTORY, AGX_POOL_DIRECTORY_SIZE, AGX_PROT_GPU_SHARED_RW,
 		    (void **)&dir);
@@ -316,8 +315,9 @@ int agx_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_all
 	mutex_lock(&adev->arena_lock);
 	pp = &adev->pool_pages[id];
 	if (!pp->support)
-		ret = agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &pp->support, &pp->support_va) ?:
-		      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &pp->shared_state,
+		ret = agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &pp->support, &pp->support_va);
+	if (!ret && !pp->shared_state)
+		ret = agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &pp->shared_state,
 				&pp->shared_state_va);
 	mutex_unlock(&adev->arena_lock);
 	if (ret)

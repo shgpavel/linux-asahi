@@ -18,7 +18,7 @@
 #include "agx_uat.h"
 
 #define AGX_VM_FIRST_SLOT	2
-#define AGX_VM_LAST_SLOT	57
+#define AGX_VM_LAST_SLOT	63
 #define AGX_QUEUE_WORKS		8
 #define AGX_QUEUE_EVENTS	32
 #define AGX_CLIENT_BASE		0x7200000000ULL
