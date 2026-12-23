@@ -3,6 +3,7 @@
 #define __AGX_UAT_H__
 
 #include <linux/bits.h>
+#include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/types.h>
 #include <linux/xarray.h>
@@ -44,6 +45,7 @@ struct agx_uat {
 	void *ctx;
 	u64 leaf;
 	struct xarray tables;
+	struct list_head dead;
 	unsigned int nr_tables;
 	struct mutex lock;
 };
@@ -60,9 +62,12 @@ int agx_space_new(struct agx_uat *uat, struct agx_space *s, u64 base, unsigned i
 int agx_space_borrow(struct agx_uat *uat, struct agx_space *s, void *cpu, u64 pa, u64 base,
 		     unsigned int level);
 int agx_space_map(struct agx_space *s, u64 va, u64 pa, u64 size, u64 prot);
+int agx_space_fill(struct agx_space *s, u64 va, u64 pa, u64 size, u64 prot);
 int agx_space_unmap(struct agx_space *s, u64 va, u64 size);
 void agx_uat_init(struct agx_uat *uat);
 void agx_uat_flush_global(u64 va, u64 size);
+void agx_uat_take_dead(struct agx_uat *uat, struct list_head *dead);
+void agx_uat_free_dead(struct agx_uat *uat, struct list_head *dead);
 void agx_uat_destroy(struct agx_uat *uat);
 int agx_space_translate(struct agx_space *s, u64 va, u64 *pa);
 
