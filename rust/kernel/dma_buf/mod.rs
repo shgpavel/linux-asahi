@@ -2,8 +2,10 @@
 
 //! DMA-buf subsystem abstractions.
 
+mod buf;
 pub mod dma_fence;
 
+pub use self::buf::DmaBuf;
 pub use self::dma_fence::{
     DriverFence,
     Fence,
