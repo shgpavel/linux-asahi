@@ -111,6 +111,13 @@ struct agx_cdm_state {
 	u32 channel_done;
 };
 
+static inline bool agx_channel_passed(u32 cursor, const u32 *published, u32 epoch)
+{
+	u32 now = READ_ONCE(*published);
+
+	return (s32)(now - (now - cursor) % AGX_CHANNEL_ENTRIES - epoch) >= 0;
+}
+
 static inline u64 agx_ticks_ns(u64 start, u64 end)
 {
 	return start && end > start ? (end - start) * 125 / 3 : 0;

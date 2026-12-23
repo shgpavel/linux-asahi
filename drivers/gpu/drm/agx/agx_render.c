@@ -1029,9 +1029,10 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 	for (s = 0; s < 2; s++) {
 		u32 tail = AGX_CURSOR_TAIL_MMIO + agx_cursor_tail(AGX_LANE_PRIORITY, agx_rdr_stages[s]);
 
-		if (readl(adev->sgx + tail) != adev->render_epochs[s]) {
+		if (readl(adev->sgx + tail) != adev->render_epochs[s] % AGX_CHANNEL_ENTRIES) {
 			dev_err(adev->dev, "render channel %u tail is %u, not %u\n",
-				agx_rdr_channel(s), readl(adev->sgx + tail), adev->render_epochs[s]);
+				agx_rdr_channel(s), readl(adev->sgx + tail),
+				adev->render_epochs[s] % AGX_CHANNEL_ENTRIES);
 			ret = -EBUSY;
 			goto out;
 		}
@@ -1088,7 +1089,7 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 			l->heads[s] = (l->heads[s] + 1) % AGX_LANE_RING_ENTRIES;
 		}
 		t->heads[s] = l->heads[s];
-		t->epochs[s] = (adev->render_epochs[s] + 1) % AGX_CHANNEL_ENTRIES;
+		t->epochs[s] = adev->render_epochs[s] + 1;
 	}
 	t->stamps[0] = hw.ta.stamp;
 	t->stamps[1] = hw.fragment.stamp;
@@ -1109,13 +1110,14 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 
 		ops->queue_write(lane->pointers, t->heads[s]);
 		ops->channel_msg(adev->work_ring[agx_rdr_channel(s)] +
-				 adev->render_epochs[s] * adev->fw->sizes->channel_msg, &kick);
+				 adev->render_epochs[s] % AGX_CHANNEL_ENTRIES *
+				 adev->fw->sizes->channel_msg, &kick);
 	}
 	agx_rdr_flush(c->context);
 	for (s = 2; s-- > 0;) {
-		writel(t->epochs[s], adev->sgx + AGX_CURSOR_TAIL_MMIO +
+		WRITE_ONCE(adev->render_epochs[s], t->epochs[s]);
+		writel(t->epochs[s] % AGX_CHANNEL_ENTRIES, adev->sgx + AGX_CURSOR_TAIL_MMIO +
 		       agx_cursor_tail(AGX_LANE_PRIORITY, agx_rdr_stages[s]));
-		adev->render_epochs[s] = t->epochs[s];
 	}
 	dsb(sy);
 	for (s = 0; s < 2; s++) {
@@ -1171,8 +1173,8 @@ bool agx_render_released(struct agx_device *adev, const struct agx_rargs *a,
 			agx_stamp_reached(st->driver_stamps[s], t->stamps[s]) &&
 			agx_reached(st->done[s], t->heads[s], AGX_LANE_RING_ENTRIES) &&
 			agx_reached(st->read[s], t->heads[s], AGX_LANE_RING_ENTRIES) &&
-			agx_reached(st->channel_read[s], t->epochs[s], AGX_CHANNEL_ENTRIES) &&
-			agx_reached(st->channel_done[s], t->epochs[s], AGX_CHANNEL_ENTRIES);
+			agx_channel_passed(st->channel_read[s], &adev->render_epochs[s], t->epochs[s]) &&
+			agx_channel_passed(st->channel_done[s], &adev->render_epochs[s], t->epochs[s]);
 	}
 	return done;
 }
