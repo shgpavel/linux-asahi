@@ -169,7 +169,7 @@ static void pmp_vote_work(struct work_struct *work)
 
 	spin_lock_irqsave(&pmp->busy_lock, flags);
 	if (want || pmp->busy || busy || sum)
-		mod_delayed_work(system_wq, &pmp->vote_work, msecs_to_jiffies(PMP_VOTE_TICK_MS));
+		mod_delayed_work(system_percpu_wq, &pmp->vote_work, msecs_to_jiffies(PMP_VOTE_TICK_MS));
 	else
 		pmp->ticking = false;
 	spin_unlock_irqrestore(&pmp->busy_lock, flags);
@@ -194,7 +194,7 @@ void apple_pmp_gpu_busy(bool busy)
 	}
 	if (busy && !pmp->ticking) {
 		pmp->ticking = true;
-		mod_delayed_work(system_wq, &pmp->vote_work, msecs_to_jiffies(PMP_VOTE_TICK_MS));
+		mod_delayed_work(system_percpu_wq, &pmp->vote_work, msecs_to_jiffies(PMP_VOTE_TICK_MS));
 	}
 	spin_unlock_irqrestore(&pmp->busy_lock, flags);
 }
