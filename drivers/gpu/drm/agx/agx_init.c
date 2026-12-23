@@ -139,6 +139,18 @@ static void *agx_table_alloc(void *ctx, u64 *pa)
 	return cpu;
 }
 
+static struct page *agx_backing_page(const struct agx_backing *b, unsigned int i)
+{
+	void *cpu = b->page[i].cpu;
+
+	return is_vmalloc_addr(cpu) ? vmalloc_to_page(cpu) : virt_to_page(cpu);
+}
+
+static void agx_backing_account(const struct agx_backing *b, unsigned int i, int pages)
+{
+	mod_node_page_state(page_pgdat(agx_backing_page(b, i)), NR_GPU_ACTIVE, pages);
+}
+
 void agx_backing_free(struct agx_device *adev, struct agx_backing *b)
 {
 	unsigned int i;
@@ -147,9 +159,10 @@ void agx_backing_free(struct agx_device *adev, struct agx_backing *b)
 		return;
 	if (b->nr > 1 && b->cpu)
 		vunmap(b->cpu);
-	for (i = 0; i < b->nr; i++)
-		if (b->page[i].cpu)
-			dma_free_coherent(adev->dev, AGX_UAT_PAGE, b->page[i].cpu, b->page[i].dma);
+	for (i = 0; i < b->nr && b->page[i].cpu; i++) {
+		agx_backing_account(b, i, -1);
+		dma_free_coherent(adev->dev, AGX_UAT_PAGE, b->page[i].cpu, b->page[i].dma);
+	}
 	kvfree(b);
 }
 
@@ -170,6 +183,7 @@ struct agx_backing *agx_backing_alloc(struct agx_device *adev, size_t size)
 						    GFP_KERNEL);
 		if (!b->page[i].cpu)
 			goto fail;
+		agx_backing_account(b, i, 1);
 	}
 	if (nr == 1) {
 		b->cpu = b->page[0].cpu;
@@ -179,8 +193,7 @@ struct agx_backing *agx_backing_alloc(struct agx_device *adev, size_t size)
 	if (!pages)
 		goto fail;
 	for (i = 0; i < nr; i++)
-		pages[i] = is_vmalloc_addr(b->page[i].cpu) ? vmalloc_to_page(b->page[i].cpu) :
-							     virt_to_page(b->page[i].cpu);
+		pages[i] = agx_backing_page(b, i);
 	prot = dev_is_dma_coherent(adev->dev) ? PAGE_KERNEL : pgprot_dmacoherent(PAGE_KERNEL);
 	b->cpu = vmap(pages, nr, VM_MAP, prot);
 	kvfree(pages);
