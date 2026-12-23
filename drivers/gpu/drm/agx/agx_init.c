@@ -120,11 +120,12 @@ static const struct agx_extent agx_low_pools[] = {
 
 static const struct {
 	u64 base;
+	u64 size;
 	u64 prot;
 } agx_arenas[AGX_NR_ARENAS] = {
-	[AGX_ARENA_RO] = { AGX_RO_ARENA, AGX_PROT_FW_SHARED_RO },
-	[AGX_ARENA_RW] = { AGX_RW_ARENA, AGX_PROT_FW_SHARED_RW },
-	[AGX_ARENA_PRIV] = { AGX_PRIV_ARENA, AGX_PROT_FW_PRIV_RW },
+	[AGX_ARENA_RO] = { AGX_RO_ARENA, AGX_RW_ARENA - AGX_RO_ARENA, AGX_PROT_FW_SHARED_RO },
+	[AGX_ARENA_RW] = { AGX_RW_ARENA, AGX_MMIO_ARENA - AGX_RW_ARENA, AGX_PROT_FW_SHARED_RW },
+	[AGX_ARENA_PRIV] = { AGX_PRIV_ARENA, AGX_WINDOW_ARENA - AGX_PRIV_ARENA, AGX_PROT_FW_PRIV_RW },
 };
 
 static void *agx_table_alloc(void *ctx, u64 *pa)
@@ -261,6 +262,8 @@ int agx_place(struct agx_device *adev, enum agx_arena a, size_t size, void **cpu
 {
 	int ret;
 
+	if (adev->arena[a] + size > agx_arenas[a].base + agx_arenas[a].size)
+		return -ENOSPC;
 	ret = agx_alloc_at(adev, &adev->fw_space, adev->arena[a], size, agx_arenas[a].prot, cpu,
 			   NULL);
 	if (ret)

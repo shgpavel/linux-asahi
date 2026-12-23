@@ -66,6 +66,9 @@ enum agx_rx {
 };
 
 #define AGX_EVENT_RING_SIZE	0x8000
+#define AGX_FIRST_POOL_ID	3
+#define AGX_LAST_POOL_ID	122
+#define AGX_NR_POOL_IDS		(AGX_LAST_POOL_ID + 1)
 #define AGX_TIMESTAMP_BASE	0xfffffc2300000000ULL
 #define AGX_TIMESTAMP_SIZE	0x4000000ULL
 #define AGX_EVENT_ENTRIES	256
@@ -109,13 +112,13 @@ struct agx_device {
 	void *aux;
 	struct agx_cdm *cdm;
 	struct agx_rdr *rdr;
-	struct agx_rfw *rfw[64];
+	struct agx_rfw *rfw[AGX_NR_POOL_IDS];
 	struct agx_pool_pages {
 		void *support;
 		void *shared_state;
 		u64 support_va;
 		u64 shared_state_va;
-	} pool_pages[64];
+	} pool_pages[AGX_NR_POOL_IDS];
 	void *slot_table;
 	u64 subpipe_state[4];
 	void *subpipe[4];
@@ -146,7 +149,7 @@ struct agx_device {
 	u32 render_epochs[2];
 	u32 render_count;
 	u32 nr_rworks;
-	unsigned long pool_ids;
+	DECLARE_BITMAP(pool_ids, AGX_NR_POOL_IDS);
 	u32 cdm_count;
 	u32 cdm_epoch;
 	u32 nr_works;

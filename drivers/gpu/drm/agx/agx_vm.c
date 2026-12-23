@@ -135,9 +135,9 @@ int agx_pool_id_get(struct agx_device *adev)
 	unsigned int id;
 
 	mutex_lock(&adev->arena_lock);
-	id = find_next_zero_bit(&adev->pool_ids, AGX_LAST_POOL_ID, AGX_FIRST_POOL_ID);
+	id = find_next_zero_bit(adev->pool_ids, AGX_LAST_POOL_ID, AGX_FIRST_POOL_ID);
 	if (id < AGX_LAST_POOL_ID)
-		set_bit(id, &adev->pool_ids);
+		set_bit(id, adev->pool_ids);
 	mutex_unlock(&adev->arena_lock);
 	return id < AGX_LAST_POOL_ID ? id : -ENOSPC;
 }
@@ -145,7 +145,7 @@ int agx_pool_id_get(struct agx_device *adev)
 void agx_pool_id_put(struct agx_device *adev, u32 id)
 {
 	mutex_lock(&adev->arena_lock);
-	clear_bit(id, &adev->pool_ids);
+	clear_bit(id, adev->pool_ids);
 	mutex_unlock(&adev->arena_lock);
 }
 

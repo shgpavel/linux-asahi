@@ -280,7 +280,8 @@ static int agx_objects_show(struct seq_file *m, void *unused)
 	seq_printf(m, "free lanes %zu, works %zu, render work pairs %zu\n",
 		   list_count_nodes(&adev->free_lanes), list_count_nodes(&adev->free_works),
 		   list_count_nodes(&adev->free_rworks));
-	seq_printf(m, "vm slots %#lx, pool ids %#lx\n", adev->vm_slots, adev->pool_ids);
+	seq_printf(m, "vm slots %#lx, pool ids %*pb\n", adev->vm_slots,
+		   AGX_NR_POOL_IDS, adev->pool_ids);
 	seq_printf(m, "contexts destroyed %d, never bound %d\n", atomic_read(&adev->contexts_destroyed),
 		   atomic_read(&adev->contexts_unbound));
 	mutex_unlock(&adev->arena_lock);
@@ -1814,7 +1815,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	if (!adev->submit_wq || !adev->done_wq || !adev->grow_wq)
 		return -ENOMEM;
 	adev->next_uuid = AGX_FIRST_QUEUE_UUID;
-	set_bit(AGX_FIRST_POOL_ID, &adev->pool_ids);
+	set_bit(AGX_FIRST_POOL_ID, adev->pool_ids);
 	adev->debugfs = debugfs_create_dir("agx", NULL);
 	debugfs_create_file("rx", 0400, adev->debugfs, adev, &agx_rx_fops);
 	debugfs_create_file("objects", 0400, adev->debugfs, adev, &agx_objects_fops);
