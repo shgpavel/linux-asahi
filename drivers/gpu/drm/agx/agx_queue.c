@@ -1468,7 +1468,7 @@ static int agx_queue_render(struct agx_queue *q, u64 scratch, bool exclusive)
 			ret = -ENOMEM;
 			goto out;
 		}
-		window = find_next_zero_bit(&c->windows, AGX_RP_NR_LANES, 1);
+		window = find_first_zero_bit(c->windows, AGX_RP_NR_LANES);
 		if (window >= AGX_RP_NR_LANES) {
 			kfree(l);
 			ret = -ENOSPC;
@@ -1483,7 +1483,7 @@ static int agx_queue_render(struct agx_queue *q, u64 scratch, bool exclusive)
 			kfree(l);
 			goto out;
 		}
-		set_bit(window, &c->windows);
+		set_bit(window, c->windows);
 		spin_lock(&adev->flight_lock);
 		agx_rlanes_events(l, q->event);
 		q->rlanes = l;

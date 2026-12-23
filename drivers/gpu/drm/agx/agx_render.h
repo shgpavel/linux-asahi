@@ -13,12 +13,12 @@ struct seq_file;
 
 #define AGX_RENDER_WORKS	8
 #define AGX_RP_LANES_STRIDE	0x800000ULL
-#define AGX_RP_NR_LANES		64
+#define AGX_RP_NR_LANES		128
 #define AGX_RP_SCRATCH		(0x14000ULL * AGX_RENDER_WORKS)
 #define AGX_RDR_SCRATCH_PAGES	((AGX_RP_LANES_STRIDE - AGX_RP_SCRATCH) / 0x4000)
 #define AGX_RDR_SCRATCH_SLOT	(((AGX_RP_LANES_STRIDE - AGX_RP_SCRATCH) / AGX_RENDER_WORKS) & ~0x3fffULL)
 #define AGX_RENDER_SPAN		0x100000000ULL
-#define AGX_RENDER_PRIVATE_SIZE	0x28000000ULL
+#define AGX_RENDER_PRIVATE_SIZE	0x48000000ULL
 #define AGX_RENDER_RESERVED	(AGX_CONTEXT_BASE + 0x80000)
 #define AGX_RENDER_RESERVED_END	(AGX_TVB_PAGE_ALIAS + AGX_TVB_PAGE_LIST)
 
@@ -47,7 +47,7 @@ struct agx_rctx {
 	int (*free)(void *ctx, u64 va, size_t size);
 	u32 initial_blocks;
 	u32 wanted;
-	unsigned long windows;
+	DECLARE_BITMAP(windows, AGX_RP_NR_LANES);
 	bool initialized;
 };
 
