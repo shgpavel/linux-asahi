@@ -37,6 +37,7 @@ struct agx_rctx {
 	u32 submitted;
 	u32 counted;
 	u32 next_scene;
+	u32 buffers;
 	u32 blocks;
 	u32 backed;
 	u32 max_blocks;

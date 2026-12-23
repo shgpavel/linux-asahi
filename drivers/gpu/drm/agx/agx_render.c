@@ -48,7 +48,9 @@ static_assert(AGX_CLIENT_BASE + AGX_CLIENT_SLOTS * AGX_CLIENT_STRIDE <= AGX_RDR_
 #define AGX_RP_TABLE		(AGX_RP_DIRECTORY + 0x408000ULL)
 #define AGX_RP_BUFFERS		(AGX_RP_TABLE + 0x18000ULL)
 #define AGX_RP_LANES		0x8000000ULL
-#define AGX_RDR_NR_BUFFERS	8
+#define AGX_RDR_MIN_BUFFERS	8U
+#define AGX_RDR_NR_BUFFERS	12
+#define AGX_RDR_MAX_BUFFERS	34U
 #define AGX_RDR_BUFFER_STRIDE	0x208000
 #define AGX_RDR_BUFFER_PAGES	512
 #define AGX_RDR_OPERAND_PAGE	SZ_4K
@@ -143,6 +145,10 @@ MODULE_PARM_DESC(render_pages, "client view of the firmware's tiler page list: r
 static bool tvb_discard = true;
 module_param(tvb_discard, bool, 0444);
 MODULE_PARM_DESC(tvb_discard, "give the tiler a mapped discard page (header + 0x84 as a full address; Gravity wrote only its low word)");
+
+static unsigned int render_buffers = AGX_RDR_NR_BUFFERS;
+module_param(render_buffers, uint, 0644);
+MODULE_PARM_DESC(render_buffers, "2 MiB buffers of shader private memory per new GPU context (8 to 34, default 12); with too few, waiting vertex threads leave none to the fragment stage; shaders with large scratch gain from more");
 
 static unsigned int tvb_desc;
 module_param(tvb_desc, uint, 0444);
@@ -315,14 +321,14 @@ static int agx_rfw_get(struct agx_device *adev, u32 id, struct agx_rfw **out)
 
 static void agx_rctx_support(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f)
 {
-	u32 pages = AGX_RDR_NR_BUFFERS * AGX_RDR_BUFFER_PAGES;
+	u32 pages = c->buffers * AGX_RDR_BUFFER_PAGES;
 	struct agx_compute_pool p = {
 		.directory = c->private + AGX_RP_DIRECTORY,
 		.table = c->private + AGX_RP_TABLE,
 		.entries = ALIGN(2 * pages, AGX_UAT_PAGE / sizeof(u64)),
 		.pages = pages,
 		.id = c->id,
-		.buffers = AGX_RDR_NR_BUFFERS,
+		.buffers = c->buffers,
 		.shared_state = AGX_RDR_SUPPORT_SHARED + (u64)c->id * AGX_UAT_PAGE,
 	};
 
@@ -333,7 +339,7 @@ static void agx_rctx_support(struct agx_device *adev, struct agx_rctx *c, struct
 
 static int agx_rctx_pool(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f)
 {
-	u32 pages = AGX_RDR_NR_BUFFERS * AGX_RDR_BUFFER_PAGES;
+	u32 pages = c->buffers * AGX_RDR_BUFFER_PAGES;
 	u32 entries = ALIGN(2 * pages, AGX_UAT_PAGE / sizeof(u64));
 	u64 directory = c->private + AGX_RP_DIRECTORY, table = c->private + AGX_RP_TABLE;
 	u64 buffers = c->private + AGX_RP_BUFFERS;
@@ -347,7 +353,7 @@ static int agx_rctx_pool(struct agx_device *adev, struct agx_rctx *c, struct agx
 	      c->alloc(c->alloc_ctx, table, AGX_RDR_TABLE_SIZE, AGX_PROT_GPU_SHARED_RW, &tab);
 	if (ret)
 		return ret;
-	for (i = 0; i < AGX_RDR_NR_BUFFERS; i++) {
+	for (i = 0; i < c->buffers; i++) {
 		u64 buffer = buffers + (u64)i * AGX_RDR_BUFFER_STRIDE;
 
 		ret = c->alloc(c->alloc_ctx, buffer, AGX_RDR_BUFFER_PAGES * AGX_RDR_OPERAND_PAGE,
@@ -460,6 +466,7 @@ int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space 
 	c->blocks = clamp_t(unsigned int, tvb_blocks, AGX_TVB_BLOCKS, AGX_TVB_LOW_BLOCKS);
 	c->backed = c->blocks;
 	c->initial_blocks = c->blocks;
+	c->buffers = clamp(READ_ONCE(render_buffers), AGX_RDR_MIN_BUFFERS, AGX_RDR_MAX_BUFFERS);
 	c->max_blocks = min3(tvb_max_blocks, (u32)AGX_TVB_FW_BLOCKS - 1,
 			     (u32)(AGX_TVB_LOW_BLOCKS + (end - private - AGX_RENDER_PRIVATE_SIZE) /
 						   AGX_TVB_BLOCK_STRIDE));
