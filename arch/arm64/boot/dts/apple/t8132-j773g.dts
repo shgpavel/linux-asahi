@@ -171,6 +171,10 @@
 	};
 };
 
+&nub_spmi_a1 {
+	status = "disabled";
+};
+
 &atcphy3 {
 	ports {
 		#address-cells = <1>;
