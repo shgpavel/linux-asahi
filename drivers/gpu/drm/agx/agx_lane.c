@@ -271,9 +271,7 @@ int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc 
 	w->scratch = client_va + AGX_CLIENT_SCRATCH;
 	w->marker = client_va + AGX_CLIENT_MARKER;
 	w->used = false;
-	return alloc(ctx, w->save_va, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW, &w->save) ?:
-	       alloc(ctx, w->scratch, AGX_CDM_SCRATCH_SIZE, AGX_PROT_GPU_SHARED_RW, NULL) ?:
-	       alloc(ctx, w->marker, AGX_CDM_MARKER_SIZE, AGX_PROT_GPU_SHARED_RW, NULL);
+	return alloc(ctx, w->marker, AGX_CDM_MARKER_SIZE, AGX_PROT_GPU_SHARED_RW, NULL);
 }
 
 static u64 agx_pool_page(unsigned int i)
@@ -384,7 +382,6 @@ static int agx_cdm_encode(struct agx_device *adev, const struct agx_cdm_args *a,
 		ops->notifier(w->work + AGX_WORK_NOTIFIER, hw.work + AGX_WORK_THRESHOLD,
 			      hw.generation, 0, hw.context);
 	w->used = true;
-	memset(w->save, 0, AGX_UAT_PAGE);
 	agx_wr32(w->work + AGX_WORK_THRESHOLD, 1);
 	agx_wr32(w->shared, stamp - AGX_STAMP_STEP);
 	agx_wr64(w->shared + AGX_WORK_TIMES, 0);

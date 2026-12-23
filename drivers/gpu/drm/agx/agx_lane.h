@@ -66,7 +66,6 @@ struct agx_lane {
 struct agx_work {
 	void *work;
 	void *shared;
-	void *save;
 	u64 work_va;
 	u64 alias;
 	u64 save_va;
