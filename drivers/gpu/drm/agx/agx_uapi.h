@@ -2,6 +2,7 @@
 #ifndef __AGX_UAPI_H__
 #define __AGX_UAPI_H__
 
+#include <linux/iosys-map.h>
 #include <linux/dma-fence.h>
 #include <linux/kref.h>
 #include <linux/list.h>
@@ -81,6 +82,7 @@ struct agx_queue {
 	struct mutex submit_lock;
 	struct dma_fence *last[2];
 	struct agx_usage *usage;
+	u64 done_ns;
 	u64 fence_context;
 	u64 seqno;
 	bool lost;
@@ -94,6 +96,8 @@ struct agx_ts {
 	struct agx_device *adev;
 	struct drm_gem_object *obj;
 	struct drm_mm_node node;
+	struct iosys_map map;
+	void *cpu;
 	u64 va;
 	u64 size;
 };
@@ -112,6 +116,7 @@ struct agx_job {
 	bool leased;
 	struct list_head flight;
 	unsigned long published;
+	u64 published_ns;
 	bool counted;
 	bool done_init;
 	bool hung;

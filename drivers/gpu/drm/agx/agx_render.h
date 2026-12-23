@@ -124,6 +124,7 @@ void agx_rlanes_retire(struct agx_device *adev, struct agx_rlanes *l);
 int agx_render_validate(const struct drm_asahi_cmd_render *cmd, u64 *scratch);
 int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratch, bool exclusive);
 int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struct agx_rticket *t);
+void agx_render_span(const struct agx_rticket *t, u64 *start, u64 *end);
 u64 agx_render_busy(const struct agx_rticket *t, unsigned int stage);
 bool agx_render_released(struct agx_device *adev, const struct agx_rargs *a,
 			 const struct agx_rticket *t, struct agx_rstate *s);

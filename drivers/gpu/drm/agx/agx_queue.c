@@ -175,13 +175,55 @@ static void agx_job_account(struct agx_job *job)
 	}
 }
 
+static void agx_job_span(struct agx_job *job, u64 *start, u64 *end)
+{
+	if (job->render)
+		agx_render_span(&job->rticket, start, end);
+	else
+		agx_cdm_span(&job->args, start, end);
+}
+
+static void agx_job_stamp(struct agx_ts *ts, u64 va, u64 ns)
+{
+	if (ts)
+		WRITE_ONCE(*(u64 *)(ts->cpu + (va - ts->va)), ns);
+}
+
+static void agx_job_times(struct agx_job *job)
+{
+	struct agx_queue *q = job->q;
+	u64 now = agx_now_ns(), start, end, next_start, next_end;
+	struct agx_job *next = job;
+
+	agx_job_span(job, &start, &end);
+	if (end || job->render) {
+		q->done_ns = max(q->done_ns, end);
+		return;
+	}
+	start = max(job->published_ns, q->done_ns);
+	end = now;
+	list_for_each_entry_continue(next, &q->adev->flight, flight) {
+		if (next->q != q)
+			continue;
+		agx_job_span(next, &next_start, &next_end);
+		if (next_start)
+			end = min(end, next_start);
+	}
+	end = max(start, end);
+	agx_job_stamp(job->ts[0], job->args.time_start, start);
+	agx_job_stamp(job->ts[1], job->args.time_end, end);
+	q->done_ns = end;
+}
+
 static void agx_job_finish(struct agx_job *job, int error)
 {
 	struct dma_fence *done = job->done;
 
 	if (!list_empty(&job->flight)) {
-		if (!error)
+		if (!error) {
 			agx_job_account(job);
+			agx_job_times(job);
+		}
 		list_del_init(&job->flight);
 		job->q->adev->nr_flight--;
 		wake_up(&job->q->adev->flight_wq);
@@ -1023,6 +1065,7 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 		return dma_fence_get(job->done);
 	}
 	job->published = jiffies;
+	job->published_ns = agx_now_ns();
 	spin_lock(&adev->flight_lock);
 	list_add_tail(&job->flight, &adev->flight);
 	adev->nr_flight++;

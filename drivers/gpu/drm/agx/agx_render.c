@@ -1139,12 +1139,18 @@ out:
 	return ret;
 }
 
+void agx_render_span(const struct agx_rticket *t, u64 *start, u64 *end)
+{
+	*start = agx_ticks_ns(agx_rd64(t->work->shared + AGX_RS_TIMES));
+	*end = agx_ticks_ns(agx_rd64(t->work->shared + AGX_RS_TIMES + 24));
+}
+
 u64 agx_render_busy(const struct agx_rticket *t, unsigned int stage)
 {
 	const void *times = t->work->shared + AGX_RS_TIMES + stage * 16;
 	u64 start = agx_rd64(times), end = agx_rd64(times + 8);
 
-	return agx_ticks_ns(start, end);
+	return agx_elapsed_ns(start, end);
 }
 
 bool agx_render_released(struct agx_device *adev, const struct agx_rargs *a,

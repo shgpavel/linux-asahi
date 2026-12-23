@@ -48,6 +48,10 @@ int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 
 		ret = -ENOMEM;
 		goto put;
 	}
+	ret = drm_gem_vmap(obj, &ts->map);
+	if (ret)
+		goto free;
+	ts->cpu = ts->map.vaddr + offset;
 
 	mutex_lock(&adev->arena_lock);
 	ret = drm_mm_insert_node_generic(&adev->ts_space, &ts->node, range, AGX_UAT_PAGE, 0,
@@ -87,6 +91,8 @@ int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 
 
 unlock:
 	mutex_unlock(&adev->arena_lock);
+	drm_gem_vunmap(obj, &ts->map);
+free:
 	kfree(ts);
 put:
 	drm_gem_object_put(obj);
@@ -103,6 +109,7 @@ static void agx_ts_release(struct kref *ref)
 	agx_uat_flush_global(ts->va, ts->size);
 	drm_mm_remove_node(&ts->node);
 	mutex_unlock(&adev->arena_lock);
+	drm_gem_vunmap(ts->obj, &ts->map);
 	drm_gem_object_put(ts->obj);
 	kfree(ts);
 }

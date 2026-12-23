@@ -465,10 +465,16 @@ out:
 	return ret;
 }
 
+void agx_cdm_span(const struct agx_cdm_args *a, u64 *start, u64 *end)
+{
+	*start = agx_ticks_ns(agx_rd64(a->work->shared + AGX_WORK_TIMES));
+	*end = agx_ticks_ns(agx_rd64(a->work->shared + AGX_WORK_TIMES + 8));
+}
+
 u64 agx_cdm_busy(const struct agx_cdm_args *a)
 {
-	return agx_ticks_ns(agx_rd64(a->work->shared + AGX_WORK_TIMES),
-			    agx_rd64(a->work->shared + AGX_WORK_TIMES + 8));
+	return agx_elapsed_ns(agx_rd64(a->work->shared + AGX_WORK_TIMES),
+			      agx_rd64(a->work->shared + AGX_WORK_TIMES + 8));
 }
 
 bool agx_cdm_released(struct agx_device *adev, const struct agx_cdm_args *a,
