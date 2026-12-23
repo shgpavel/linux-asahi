@@ -54,13 +54,17 @@ static void agx_vm_table_free(void *ctx, void *cpu, u64 pa)
 
 static void agx_vm_flush(struct agx_vm *vm)
 {
+	LIST_HEAD(dead);
+
+	agx_uat_take_dead(&vm->uat, &dead);
 	wmb();
 	dsb(sy);
-	if (!vm->slot)
-		return;
-	__tlbi(aside1os, AGX_ASID(vm->slot));
-	dsb(sy);
-	isb();
+	if (vm->slot) {
+		__tlbi(aside1os, AGX_ASID(vm->slot));
+		dsb(sy);
+		isb();
+	}
+	agx_uat_free_dead(&vm->uat, &dead);
 }
 
 static int agx_vm_alloc_one(struct agx_vm *vm, u64 va, size_t size, u64 prot, void **cpu)
@@ -553,21 +557,9 @@ static int agx_vm_map_single(struct agx_vm *vm, struct sg_table *sgt, u64 offset
 			     u64 addr, u64 prot)
 {
 	struct sg_dma_page_iter it;
-	u64 off;
-	int ret;
 
-	for_each_sgtable_dma_page(sgt, &it, offset / AGX_UAT_PAGE) {
-		for (off = 0; off < range; off += AGX_UAT_PAGE) {
-			ret = agx_space_map(&vm->low, addr + off, sg_page_iter_dma_address(&it),
-					    AGX_UAT_PAGE, prot);
-			if (ret) {
-				if (off)
-					agx_space_unmap(&vm->low, addr, off);
-				return ret;
-			}
-		}
-		return 0;
-	}
+	for_each_sgtable_dma_page(sgt, &it, offset / AGX_UAT_PAGE)
+		return agx_space_fill(&vm->low, addr, sg_page_iter_dma_address(&it), range, prot);
 	return -EINVAL;
 }
 
