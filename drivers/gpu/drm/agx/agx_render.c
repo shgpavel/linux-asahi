@@ -281,37 +281,36 @@ static u64 agx_rdr_operand(u64 buffers, unsigned int i)
 	       (u64)(i % AGX_RDR_BUFFER_PAGES) * AGX_RDR_OPERAND_PAGE;
 }
 
+static int agx_rfw_part(struct agx_device *adev, u64 va, size_t size, u64 prot, void **cpu,
+			struct agx_backing **b)
+{
+	return *cpu ? 0 : agx_alloc_backing_at(adev, &adev->fw_space, va, size, prot, cpu, b);
+}
+
 static int agx_rfw_get(struct agx_device *adev, u32 id, struct agx_rfw **out)
 {
 	u64 tvb = AGX_RDR_TVB + (u64)id * AGX_RDR_TVB_STRIDE;
 	struct agx_rfw *f;
-	int ret;
 
 	if (id >= ARRAY_SIZE(adev->rfw))
 		return -EINVAL;
 	f = adev->rfw[id];
-	if (f) {
-		*out = f;
-		return 0;
+	if (!f) {
+		f = devm_kzalloc(adev->dev, sizeof(*f), GFP_KERNEL);
+		if (!f)
+			return -ENOMEM;
+		adev->rfw[id] = f;
 	}
-	f = devm_kzalloc(adev->dev, sizeof(*f), GFP_KERNEL);
-	if (!f)
-		return -ENOMEM;
-	ret = agx_alloc_at(adev, &adev->fw_space, tvb, AGX_TVB_LOW, AGX_PROT_FW_PRIV_RW, &f->low,
-			   NULL) ?:
-	      agx_alloc_at(adev, &adev->fw_space, tvb + AGX_TVB_COUNTER, AGX_UAT_PAGE,
-			   AGX_PROT_FW_SHARED_RW, &f->counter, NULL) ?:
-	      agx_alloc_backing_at(adev, &adev->fw_space, tvb + AGX_TVB_BLOCK_LIST, AGX_TVB_HIGH,
-				   AGX_PROT_FW_PRIV_RW, &f->high, &f->high_backing) ?:
-	      agx_alloc_at(adev, &adev->fw_space, AGX_RDR_SUPPORT + (u64)id * AGX_UAT_PAGE,
-			   AGX_UAT_PAGE, AGX_PROT_FW_PRIV_RW, &f->support, NULL) ?:
-	      agx_alloc_at(adev, &adev->fw_space, AGX_RDR_SUPPORT_SHARED + (u64)id * AGX_UAT_PAGE,
-			   AGX_UAT_PAGE, AGX_PROT_FW_SHARED_RW, &f->support_shared, NULL);
-	if (ret)
-		return ret;
-	adev->rfw[id] = f;
 	*out = f;
-	return 0;
+	return agx_rfw_part(adev, tvb, AGX_TVB_LOW, AGX_PROT_FW_PRIV_RW, &f->low, NULL) ?:
+	       agx_rfw_part(adev, tvb + AGX_TVB_COUNTER, AGX_UAT_PAGE, AGX_PROT_FW_SHARED_RW,
+			    &f->counter, NULL) ?:
+	       agx_rfw_part(adev, tvb + AGX_TVB_BLOCK_LIST, AGX_TVB_HIGH, AGX_PROT_FW_PRIV_RW,
+			    &f->high, &f->high_backing) ?:
+	       agx_rfw_part(adev, AGX_RDR_SUPPORT + (u64)id * AGX_UAT_PAGE, AGX_UAT_PAGE,
+			    AGX_PROT_FW_PRIV_RW, &f->support, NULL) ?:
+	       agx_rfw_part(adev, AGX_RDR_SUPPORT_SHARED + (u64)id * AGX_UAT_PAGE, AGX_UAT_PAGE,
+			    AGX_PROT_FW_SHARED_RW, &f->support_shared, NULL);
 }
 
 static void agx_rctx_support(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f)
