@@ -541,7 +541,8 @@ void fw27_ta_work(void *out, const struct agx_render *job, const struct agx_rend
 	w->event = cpu_to_le32(s->event);
 	w->uuid = cpu_to_le32(s->uuid);
 	w->last_layer = cpu_to_le64(job->layers - 1);
-	w->time_start = cpu_to_le64(hw->time_start);
+	w->time_start = cpu_to_le64(s->time_start);
+	w->time_end = cpu_to_le64(s->time_end);
 	w->user_time_start = cpu_to_le64(s->user_time_start);
 	w->user_time_end = cpu_to_le64(s->user_time_end);
 
@@ -650,8 +651,8 @@ void fw27_fragment_work(void *out, const struct agx_render *job, const struct ag
 	w->flush_stamps = cpu_to_le32(1);
 	w->uuid = cpu_to_le32(s->uuid);
 	w->last_layer = cpu_to_le64(job->layers - 1);
-	w->time_start = cpu_to_le64(hw->time_start);
-	w->time_end = cpu_to_le64(hw->time_end);
+	w->time_start = cpu_to_le64(s->time_start);
+	w->time_end = cpu_to_le64(s->time_end);
 	w->user_time_start = cpu_to_le64(s->user_time_start);
 	w->user_time_end = cpu_to_le64(s->user_time_end);
 

@@ -80,7 +80,6 @@ static_assert(AGX_CLIENT_BASE + AGX_CLIENT_SLOTS * AGX_CLIENT_STRIDE <= AGX_RDR_
 #define AGX_RDR_AUX_FLAGS	0xc000
 #define AGX_RDR_AUX_INIT	0x0000035b60000000ULL
 #define AGX_RDR_AUX_INIT_AT	0x600
-#define AGX_RDR_FRAGMENT_END	0x2080
 #define AGX_RDR_MAX_TIB_BLOCKS	128
 
 #define AGX_RW_NOTIFIER		0x200
@@ -98,6 +97,7 @@ static_assert(AGX_CLIENT_BASE + AGX_CLIENT_SLOTS * AGX_CLIENT_STRIDE <= AGX_RDR_
 #define AGX_RS_TA_STAMP		0x8000
 #define AGX_RS_FRAGMENT_STAMP	0x8040
 #define AGX_RS_COUNT		0x8080
+#define AGX_RS_TIMES		0x8100
 
 #define AGX_TVB_MANAGER		0x0
 #define AGX_TVB_SCENES		0x4000
@@ -965,6 +965,8 @@ static void agx_render_hw(struct agx_device *adev, const struct agx_rargs *a,
 			.fw_stamp = l->ta.pointers_va + AGX_LANE_STAMP,
 			.status_page = j->ta_status & ~(u64)(AGX_UAT_PAGE - 1),
 			.shared_tail = shared + AGX_RS_TA_TAIL,
+			.time_start = shared + AGX_RS_TIMES,
+			.time_end = shared + AGX_RS_TIMES + 8,
 			.user_time_start = a->times[0],
 			.user_time_end = a->times[1],
 			.counter = 2 * n + 1,
@@ -984,6 +986,8 @@ static void agx_render_hw(struct agx_device *adev, const struct agx_rargs *a,
 			.fw_stamp = l->fragment.pointers_va + AGX_LANE_STAMP,
 			.status_page = j->fragment_status & ~(u64)(AGX_UAT_PAGE - 1),
 			.shared_tail = shared + AGX_RS_FRAGMENT_TAIL,
+			.time_start = shared + AGX_RS_TIMES + 16,
+			.time_end = shared + AGX_RS_TIMES + 24,
 			.user_time_start = a->times[2],
 			.user_time_end = a->times[3],
 			.counter = 2 * n,
@@ -992,7 +996,6 @@ static void agx_render_hw(struct agx_device *adev, const struct agx_rargs *a,
 			.uuid = l->uuids[1],
 		},
 		.notifier = w->va + AGX_RW_NOTIFIER,
-		.time_end = l->fragment.pointers_va + AGX_RDR_FRAGMENT_END,
 		.pool = c->tvb.manager,
 		.scene = c->tvb.scenes + (u64)j->scene * AGX_TVB_SCENE_RECORD,
 		.empty = c->tvb.scenes + AGX_NR_SCENES * AGX_TVB_SCENE_RECORD,
@@ -1069,6 +1072,7 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 	else
 		ops->notifier(w->work + AGX_RW_NOTIFIER, shared_va + AGX_RS_COUNT,
 			      hw.fragment.stamp, 0, hw.context);
+	memset(w->shared + AGX_RS_TIMES, 0, 4 * sizeof(u64));
 	agx_wr32(w->shared + AGX_RS_COUNT, 2);
 	agx_wr32(w->shared + AGX_RS_TA_STAMP, hw.ta.stamp - AGX_STAMP_STEP);
 	agx_wr32(w->shared + AGX_RS_FRAGMENT_STAMP, hw.fragment.stamp - AGX_STAMP_STEP);
@@ -1131,6 +1135,14 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 out:
 	mutex_unlock(&adev->render_lock);
 	return ret;
+}
+
+u64 agx_render_busy(const struct agx_rticket *t, unsigned int stage)
+{
+	const void *times = t->work->shared + AGX_RS_TIMES + stage * 16;
+	u64 start = agx_rd64(times), end = agx_rd64(times + 8);
+
+	return agx_ticks_ns(start, end);
 }
 
 bool agx_render_released(struct agx_device *adev, const struct agx_rargs *a,
