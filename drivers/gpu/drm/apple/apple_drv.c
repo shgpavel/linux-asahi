@@ -281,6 +281,7 @@ static int apple_probe_per_dcp(struct device *dev,
 	u32 surf;
 	int zpos = 0;
 	bool supports_l10r = !dcp_fw_compat_is_12_x(dcp);
+	bool iboot = dcp_fw_compat_is_27_0(dcp);
 	enum drm_plane_type plane_type;
 	bool interchange;
 	apple->broken_premult = device_is_compatible(&dcp->dev, "apple,t6030-dcp") ||
@@ -298,10 +299,10 @@ static int apple_probe_per_dcp(struct device *dev,
 	 */
 	for_each_set_bit(surf, iomfb_surfaces, DCP_MAX_PLANES) {
 		plane_type = (zpos == 0) ? DRM_PLANE_TYPE_PRIMARY : DRM_PLANE_TYPE_OVERLAY;
-		interchange = (zpos <= 1 || surf != top_surf);
+		interchange = !iboot && (zpos <= 1 || surf != top_surf);
 
 		planes[zpos] = apple_plane_init(drm, 1U << num, surf, supports_l10r,
-						apple->broken_premult,
+						apple->broken_premult, iboot,
 						plane_type, interchange);
 
 		if (IS_ERR(planes[zpos]))

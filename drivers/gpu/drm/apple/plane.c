@@ -584,6 +584,15 @@ static const u32 dcp_overlay_formats_12_x[] = {
 #endif
 };
 
+static const u32 dcp_primary_formats_iboot[] = {
+	DRM_FORMAT_XRGB2101010,
+	DRM_FORMAT_ARGB2101010,
+	DRM_FORMAT_XRGB8888,
+	DRM_FORMAT_ARGB8888,
+	DRM_FORMAT_XBGR8888,
+	DRM_FORMAT_ABGR8888,
+};
+
 static u64 format_modifiers[] = {
 	DRM_FORMAT_MOD_APPLE_INTERCHANGE,
 	DRM_FORMAT_MOD_LINEAR,
@@ -600,6 +609,7 @@ struct drm_plane *apple_plane_init(struct drm_device *dev,
 				   u32 iomfb_surf,
 				   bool supports_l10r,
 				   bool broken_premult,
+				   bool iboot,
 				   enum drm_plane_type type,
 				   bool interchange)
 {
@@ -610,7 +620,10 @@ struct drm_plane *apple_plane_init(struct drm_device *dev,
 
 	switch (type) {
 	case DRM_PLANE_TYPE_PRIMARY:
-		if (broken_premult) {
+		if (iboot) {
+			fmts = dcp_primary_formats_iboot;
+			num_fmts = ARRAY_SIZE(dcp_primary_formats_iboot);
+		} else if (broken_premult) {
 			fmts = dcp_primary_formats_broken_premult;
 			num_fmts = ARRAY_SIZE(dcp_primary_formats_broken_premult);
 		} else if (supports_l10r) {
@@ -622,7 +635,8 @@ struct drm_plane *apple_plane_init(struct drm_device *dev,
 		}
 		plane = drmm_universal_plane_alloc(dev, struct apple_plane, base, possible_crtcs,
 				       &apple_plane_funcs, fmts, num_fmts,
-				       format_modifiers, type, NULL);
+				       interchange ? format_modifiers : format_modifiers_no_ix,
+				       type, NULL);
 		break;
 	case DRM_PLANE_TYPE_OVERLAY:
 	case DRM_PLANE_TYPE_CURSOR:
