@@ -56,7 +56,7 @@ MODULE_PARM_DESC(fw_trace, "firmware KTrace mask, the first word of status A, wh
 #define AGX_H_ROOT_INDEX	((AGX_H >> 36) & 63)
 #define AGX_RO_ARENA		(AGX_H + 0x01000000)
 #define AGX_RW_ARENA		(AGX_H + 0x02000000)
-#define AGX_MMIO_ARENA		(AGX_H + 0x03000000)
+#define AGX_MMIO_ARENA		(AGX_H + 0x40000000)
 #define AGX_PRIV_ARENA		(AGX_H + 0xc1000000)
 #define AGX_WINDOW_ARENA	(AGX_H + 0x180200000)
 #define AGX_SLOT_TABLE		(AGX_H + 0x128000)
