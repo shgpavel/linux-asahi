@@ -10,6 +10,7 @@
 #include <drm/drm_gem.h>
 #include <drm/drm_gem_shmem_helper.h>
 #include <drm/drm_ioctl.h>
+#include <drm/drm_print.h>
 #include <uapi/drm/asahi_drm.h>
 
 #include "agx_device.h"
@@ -238,7 +239,7 @@ static int agx_ioctl_queue_create(struct drm_device *drm, void *data, struct drm
 	vm = agx_vm_get(f, a->vm_id);
 	if (!vm)
 		return -ENOENT;
-	q = agx_queue_create(to_agx(drm), vm);
+	q = agx_queue_create(to_agx(drm), vm, f->usage);
 	agx_vm_put(vm);
 	if (IS_ERR(q))
 		return PTR_ERR(q);
@@ -330,6 +331,12 @@ static int agx_drm_open(struct drm_device *drm, struct drm_file *file)
 	f = kzalloc(sizeof(*f), GFP_KERNEL);
 	if (!f)
 		return -ENOMEM;
+	f->usage = kzalloc(sizeof(*f->usage), GFP_KERNEL);
+	if (!f->usage) {
+		kfree(f);
+		return -ENOMEM;
+	}
+	kref_init(&f->usage->ref);
 	f->adev = to_agx(drm);
 	xa_init_flags(&f->vms, XA_FLAGS_ALLOC1);
 	xa_init_flags(&f->queues, XA_FLAGS_ALLOC1);
@@ -355,6 +362,7 @@ static void agx_drm_postclose(struct drm_device *drm, struct drm_file *file)
 	xa_for_each(&f->objects, id, ts)
 		agx_ts_put(ts);
 	xa_destroy(&f->objects);
+	agx_usage_put(f->usage);
 	kfree(f);
 }
 
@@ -378,8 +386,56 @@ static const struct file_operations agx_fops = {
 	.llseek = noop_llseek,
 	.get_unmapped_area = drm_gem_get_unmapped_area,
 	.mmap = drm_gem_mmap,
+	.show_fdinfo = drm_show_fdinfo,
 	.fop_flags = FOP_UNSIGNED_OFFSET,
 };
+
+static struct agx_vm *agx_vm_next(struct agx_file *f, unsigned long *id)
+{
+	struct agx_vm *vm;
+
+	xa_lock(&f->vms);
+	vm = xa_find(&f->vms, id, ULONG_MAX, XA_PRESENT);
+	if (vm)
+		kref_get(&vm->ref);
+	xa_unlock(&f->vms);
+	return vm;
+}
+
+static void agx_drm_show_fdinfo(struct drm_printer *p, struct drm_file *file)
+{
+	static const char * const engines[AGX_NR_ENGINES] = {
+		[AGX_ENGINE_VERTEX] = "vertex",
+		[AGX_ENGINE_FRAGMENT] = "fragment",
+		[AGX_ENGINE_COMPUTE] = "compute",
+	};
+	struct agx_file *f = file->driver_priv;
+	struct drm_memory_stats kernel = {};
+	u64 owned = 0, mapped = 0;
+	struct agx_vm *vm;
+	unsigned long id;
+	unsigned int i;
+
+	for (i = 0; i < AGX_NR_ENGINES; i++)
+		drm_printf(p, "drm-engine-%s:\t%lld ns\n", engines[i],
+			   atomic64_read(&f->usage->busy_ns[i]));
+	drm_show_memory_stats(p, file);
+	for (id = 0; (vm = agx_vm_next(f, &id)); id++) {
+		agx_vm_memory(vm, &owned, &mapped);
+		agx_vm_put(vm);
+	}
+	kernel.private = owned;
+	kernel.resident = owned;
+	drm_print_memory_stats(p, &kernel, DRM_GEM_OBJECT_RESIDENT, "kernel");
+	drm_fdinfo_print_size(p, "asahi", "mapped", "memory", mapped);
+}
+
+static enum drm_gem_object_status agx_gem_status(struct drm_gem_object *obj)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+
+	return READ_ONCE(shmem->sgt) || READ_ONCE(shmem->pages) ? DRM_GEM_OBJECT_RESIDENT : 0;
+}
 
 static void agx_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 {
@@ -389,14 +445,7 @@ static void agx_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 
 	if (READ_ONCE(f->closing))
 		return;
-	for (id = 0;; id++) {
-		xa_lock(&f->vms);
-		vm = xa_find(&f->vms, &id, ULONG_MAX, XA_PRESENT);
-		if (vm)
-			kref_get(&vm->ref);
-		xa_unlock(&f->vms);
-		if (!vm)
-			return;
+	for (id = 0; (vm = agx_vm_next(f, &id)); id++) {
 		agx_vm_close(vm, obj);
 		agx_vm_put(vm);
 	}
@@ -405,6 +454,7 @@ static void agx_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 static const struct drm_gem_object_funcs agx_gem_funcs = {
 	.free = drm_gem_shmem_object_free,
 	.close = agx_gem_close,
+	.status = agx_gem_status,
 	.print_info = drm_gem_shmem_object_print_info,
 	.pin = drm_gem_shmem_object_pin,
 	.unpin = drm_gem_shmem_object_unpin,
@@ -429,6 +479,7 @@ const struct drm_driver agx_drm_driver = {
 	.driver_features = DRIVER_RENDER | DRIVER_GEM | DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
 	.open = agx_drm_open,
 	.postclose = agx_drm_postclose,
+	.show_fdinfo = agx_drm_show_fdinfo,
 	.ioctls = agx_ioctls,
 	.num_ioctls = ARRAY_SIZE(agx_ioctls),
 	.fops = &agx_fops,

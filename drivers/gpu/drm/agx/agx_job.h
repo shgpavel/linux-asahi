@@ -108,6 +108,8 @@ struct agx_stage_va {
 	u64 fw_stamp;
 	u64 status_page;
 	u64 shared_tail;
+	u64 time_start;
+	u64 time_end;
 	u64 user_time_start;
 	u64 user_time_end;
 	u64 counter;
@@ -120,8 +122,6 @@ struct agx_render_hw {
 	struct agx_stage_va ta;
 	struct agx_stage_va fragment;
 	u64 notifier;
-	u64 time_start;
-	u64 time_end;
 	u64 pool;
 	u64 scene;
 	u64 empty;

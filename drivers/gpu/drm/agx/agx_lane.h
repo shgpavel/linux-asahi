@@ -111,6 +111,11 @@ struct agx_cdm_state {
 	u32 channel_done;
 };
 
+static inline u64 agx_ticks_ns(u64 start, u64 end)
+{
+	return start && end > start ? (end - start) * 125 / 3 : 0;
+}
+
 int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event);
 int agx_lane_reset(struct agx_device *adev, struct agx_lane *l);
 bool agx_lane_target(const struct agx_lane *l, u32 kind, struct agx_wait *w);
@@ -125,6 +130,7 @@ int agx_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_all
 		  void *ctx, u32 id);
 int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 		    struct agx_cdm_ticket *t);
+u64 agx_cdm_busy(const struct agx_cdm_args *a);
 bool agx_cdm_released(struct agx_device *adev, const struct agx_cdm_args *a,
 		      const struct agx_cdm_ticket *t, struct agx_cdm_state *s);
 bool agx_cdm_fetched(struct agx_device *adev, const struct agx_cdm_args *a,

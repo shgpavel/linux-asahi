@@ -153,11 +153,35 @@ static void agx_lease_put(struct agx_job *job)
 	wake_up(&adev->flight_wq);
 }
 
+static void agx_usage_free(struct kref *ref)
+{
+	kfree(container_of(ref, struct agx_usage, ref));
+}
+
+void agx_usage_put(struct agx_usage *u)
+{
+	kref_put(&u->ref, agx_usage_free);
+}
+
+static void agx_job_account(struct agx_job *job)
+{
+	struct agx_usage *u = job->q->usage;
+
+	if (job->render) {
+		atomic64_add(agx_render_busy(&job->rticket, 0), &u->busy_ns[AGX_ENGINE_VERTEX]);
+		atomic64_add(agx_render_busy(&job->rticket, 1), &u->busy_ns[AGX_ENGINE_FRAGMENT]);
+	} else {
+		atomic64_add(agx_cdm_busy(&job->args), &u->busy_ns[AGX_ENGINE_COMPUTE]);
+	}
+}
+
 static void agx_job_finish(struct agx_job *job, int error)
 {
 	struct dma_fence *done = job->done;
 
 	if (!list_empty(&job->flight)) {
+		if (!error)
+			agx_job_account(job);
 		list_del_init(&job->flight);
 		job->q->adev->nr_flight--;
 		wake_up(&job->q->adev->flight_wq);
@@ -1068,6 +1092,7 @@ static void agx_queue_free(struct kref *ref)
 	struct agx_queue *q = container_of(ref, struct agx_queue, mem);
 
 	agx_vm_put(q->vm);
+	agx_usage_put(q->usage);
 	kfree(q->rlanes);
 	kfree(q);
 }
@@ -1119,7 +1144,8 @@ static const struct drm_sched_backend_ops agx_sched_ops = {
 	.cancel_job = agx_cancel_job,
 };
 
-struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
+struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm,
+				   struct agx_usage *usage)
 {
 	struct drm_sched_init_args args = {
 		.ops = &agx_sched_ops,
@@ -1180,6 +1206,8 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm)
 	q->fence_context = dma_fence_context_alloc(1);
 	kref_get(&vm->ref);
 	q->vm = vm;
+	kref_get(&usage->ref);
+	q->usage = usage;
 	mutex_lock(&adev->queues_lock);
 	list_add_tail(&q->node, &adev->queues);
 	mutex_unlock(&adev->queues_lock);

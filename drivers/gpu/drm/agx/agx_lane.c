@@ -28,12 +28,11 @@
 
 #define AGX_WORK_MSQ		0x1000
 #define AGX_WORK_NOTIFIER	0x1400
-#define AGX_WORK_TIME_START	0x1700
-#define AGX_WORK_TIME_END	0x1708
 #define AGX_WORK_THRESHOLD	0x1800
 #define AGX_WORK_DEPS		0x1900
 #define AGX_WORK_SHARED		0x4000
 #define AGX_WORK_USER_TIME	0x40
+#define AGX_WORK_TIMES		0x80
 #define AGX_LANE_JOBS		0x100
 #define AGX_LANE_CONTEXT	0x140
 #define AGX_LANE_CONTROL_MAX	0x40
@@ -359,8 +358,8 @@ static int agx_cdm_encode(struct agx_device *adev, const struct agx_cdm_args *a,
 		.notifier = w->work_va + AGX_WORK_NOTIFIER,
 		.driver_stamp = w->work_va + AGX_WORK_SHARED,
 		.fw_stamp = a->lane->pointers_va + AGX_LANE_STAMP,
-		.time_start = w->work_va + AGX_WORK_TIME_START,
-		.time_end = w->work_va + AGX_WORK_TIME_END,
+		.time_start = w->work_va + AGX_WORK_SHARED + AGX_WORK_TIMES,
+		.time_end = w->work_va + AGX_WORK_SHARED + AGX_WORK_TIMES + 8,
 		.user_time = w->work_va + AGX_WORK_SHARED + AGX_WORK_USER_TIME,
 		.identity = (u64)a->context << 32 | count,
 		.register_identity = (u64)a->context << 32 | 1,
@@ -388,6 +387,8 @@ static int agx_cdm_encode(struct agx_device *adev, const struct agx_cdm_args *a,
 	memset(w->save, 0, AGX_UAT_PAGE);
 	agx_wr32(w->work + AGX_WORK_THRESHOLD, 1);
 	agx_wr32(w->shared, stamp - AGX_STAMP_STEP);
+	agx_wr64(w->shared + AGX_WORK_TIMES, 0);
+	agx_wr64(w->shared + AGX_WORK_TIMES + 8, 0);
 	agx_wr64(w->shared + AGX_WORK_USER_TIME, a->time_start);
 	agx_wr64(w->shared + AGX_WORK_USER_TIME + 8, a->time_end);
 	return 0;
@@ -464,6 +465,12 @@ out:
 	return ret;
 }
 
+u64 agx_cdm_busy(const struct agx_cdm_args *a)
+{
+	return agx_ticks_ns(agx_rd64(a->work->shared + AGX_WORK_TIMES),
+			    agx_rd64(a->work->shared + AGX_WORK_TIMES + 8));
+}
+
 bool agx_cdm_released(struct agx_device *adev, const struct agx_cdm_args *a,
 		      const struct agx_cdm_ticket *t, struct agx_cdm_state *s)
 {
@@ -501,8 +508,8 @@ void agx_cdm_report(struct agx_device *adev, const struct agx_cdm_args *a,
 	dev_info(adev->dev,
 		 "compute job %s: stamps fw %#x driver %#x, notifier pending %u, queue done %u read %u, channel %u/%u, time %#llx..%#llx\n",
 		 what, s->fw_stamp, s->driver_stamp, s->pending, s->done, s->read,
-		 s->channel_read, s->channel_done, agx_rd64(w->work + AGX_WORK_TIME_START),
-		 agx_rd64(w->work + AGX_WORK_TIME_END));
+		 s->channel_read, s->channel_done, agx_rd64(w->shared + AGX_WORK_TIMES),
+		 agx_rd64(w->shared + AGX_WORK_TIMES + 8));
 	if (strcmp(what, "released") && (strcmp(what, "timed out") || agx_dump_on_timeout)) {
 		print_hex_dump(KERN_INFO, "agx work: ", DUMP_PREFIX_OFFSET, 16, 4,
 			       w->work + adev->fw->sizes->compute_work - AGX_WORK_TAIL,

@@ -29,6 +29,18 @@ struct agx_device;
 struct drm_file;
 struct drm_gem_object;
 
+enum agx_engine {
+	AGX_ENGINE_VERTEX,
+	AGX_ENGINE_FRAGMENT,
+	AGX_ENGINE_COMPUTE,
+	AGX_NR_ENGINES,
+};
+
+struct agx_usage {
+	struct kref ref;
+	atomic64_t busy_ns[AGX_NR_ENGINES];
+};
+
 struct agx_vm {
 	struct kref ref;
 	struct agx_device *adev;
@@ -50,6 +62,7 @@ struct agx_vm {
 	struct work_struct topup;
 	struct work_struct reap;
 	unsigned long idle_since;
+	size_t owned;
 };
 
 struct agx_queue {
@@ -67,6 +80,7 @@ struct agx_queue {
 	struct drm_sched_entity entity;
 	struct mutex submit_lock;
 	struct dma_fence *last[2];
+	struct agx_usage *usage;
 	u64 fence_context;
 	u64 seqno;
 	bool lost;
@@ -106,6 +120,7 @@ struct agx_job {
 struct agx_file {
 	struct agx_device *adev;
 	bool closing;
+	struct agx_usage *usage;
 	struct xarray vms;
 	struct xarray queues;
 	struct xarray objects;
@@ -117,6 +132,7 @@ void agx_uapi_kick(struct agx_device *adev);
 
 struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kernel_end);
 void agx_vm_put(struct agx_vm *vm);
+void agx_vm_memory(struct agx_vm *vm, u64 *owned, u64 *mapped);
 void agx_vm_close(struct agx_vm *vm, struct drm_gem_object *obj);
 int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle, u64 offset,
 		u64 range, u64 addr);
@@ -130,7 +146,9 @@ int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out);
 int agx_pool_id_get(struct agx_device *adev);
 void agx_pool_id_put(struct agx_device *adev, u32 id);
 
-struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm);
+struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm,
+				   struct agx_usage *usage);
+void agx_usage_put(struct agx_usage *u);
 void agx_queue_put(struct agx_queue *q);
 int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
 		     const void *syncs, u32 in, u32 out);

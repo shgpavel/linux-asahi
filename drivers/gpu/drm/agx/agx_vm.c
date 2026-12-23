@@ -85,6 +85,7 @@ static int agx_vm_alloc_one(struct agx_vm *vm, u64 va, size_t size, u64 prot, vo
 		return ret;
 	}
 	list_add(&a->node, &vm->allocs);
+	vm->owned += a->size;
 	if (cpu)
 		*cpu = a->backing->cpu;
 	return 0;
@@ -100,6 +101,7 @@ int agx_vm_unalloc(void *ctx, u64 va, size_t size)
 		if (a->va < va || a->va + a->size > va + size)
 			continue;
 		agx_space_unmap(&vm->low, a->va, a->size);
+		vm->owned -= a->size;
 		list_move(&a->node, &gone);
 	}
 	if (list_empty(&gone))
@@ -257,6 +259,17 @@ void agx_vm_client_put(struct agx_vm *vm, u64 va)
 {
 	agx_vm_unalloc(vm, va, AGX_CLIENT_STRIDE);
 	clear_bit((va - AGX_CLIENT_BASE) / AGX_CLIENT_STRIDE, vm->clients);
+}
+
+void agx_vm_memory(struct agx_vm *vm, u64 *owned, u64 *mapped)
+{
+	struct agx_mapping *m;
+
+	mutex_lock(&vm->lock);
+	*owned += vm->owned;
+	list_for_each_entry(m, &vm->maps, node)
+		*mapped += m->size;
+	mutex_unlock(&vm->lock);
 }
 
 static void agx_vm_maps_put(struct list_head *maps)
