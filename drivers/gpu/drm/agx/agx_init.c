@@ -576,8 +576,8 @@ int agx_init(struct agx_device *adev)
 	dsb(sy);
 	isb();
 
-	dev_info(dev, "init graph: root %#llx, %u table pages; sending init\n", va.root,
-		 adev->uat.nr_tables);
+	dev_dbg(dev, "init graph: root %#llx, %u table pages; sending init\n", va.root,
+		adev->uat.nr_tables);
 	start = ktime_get();
 	ret = apple_rtkit_send_message(adev->rtk, AGX_EP_FIRMWARE,
 				       adev->fw->ops->init_message(va.root), NULL, false);
@@ -591,8 +591,8 @@ int agx_init(struct agx_device *adev)
 			return -ETIMEDOUT;
 		usleep_range(500, 1000);
 	}
-	dev_info(dev, "firmware accepted the init graph in %lld ms\n",
-		 ktime_ms_delta(ktime_get(), start));
+	dev_dbg(dev, "firmware accepted the init graph in %lld ms\n",
+		ktime_ms_delta(ktime_get(), start));
 	return 0;
 }
 
@@ -702,8 +702,8 @@ int agx_control(struct agx_device *adev)
 		}
 		usleep_range(500, 1000);
 	}
-	dev_info(dev, "firmware retired the opening controls in %lld ms\n",
-		 ktime_ms_delta(ktime_get(), start));
+	dev_dbg(dev, "firmware retired the opening controls in %lld ms\n",
+		ktime_ms_delta(ktime_get(), start));
 	return 0;
 }
 
@@ -805,8 +805,8 @@ int agx_flist(struct agx_device *adev)
 		}
 		usleep_range(500, 1000);
 	}
-	dev_info(adev->dev, "firmware registered the opening FList in %lld ms\n",
-		 ktime_ms_delta(ktime_get(), start));
+	dev_dbg(adev->dev, "firmware registered the opening FList in %lld ms\n",
+		ktime_ms_delta(ktime_get(), start));
 	return 0;
 }
 
@@ -835,7 +835,7 @@ int agx_barrier(struct agx_device *adev)
 		}
 		usleep_range(500, 1000);
 	}
-	dev_info(adev->dev, "firmware retired the first barrier in %lld ms\n",
-		 ktime_ms_delta(ktime_get(), start));
+	dev_dbg(adev->dev, "firmware retired the first barrier in %lld ms\n",
+		ktime_ms_delta(ktime_get(), start));
 	return 0;
 }

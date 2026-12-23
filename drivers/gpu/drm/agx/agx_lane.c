@@ -531,7 +531,7 @@ void agx_cdm_report(struct agx_device *adev, const struct agx_cdm_args *a,
 		 what, s->fw_stamp, s->driver_stamp, s->pending, s->done, s->read,
 		 s->channel_read, s->channel_done, agx_rd64(w->shared + AGX_WORK_TIMES),
 		 agx_rd64(w->shared + AGX_WORK_TIMES + 8));
-	if (strcmp(what, "released") && (strcmp(what, "timed out") || agx_dump_on_timeout)) {
+	if (strcmp(what, "timed out") || agx_dump_on_timeout) {
 		print_hex_dump(KERN_INFO, "agx work: ", DUMP_PREFIX_OFFSET, 16, 4,
 			       w->work + adev->fw->sizes->compute_work - AGX_WORK_TAIL,
 			       AGX_WORK_TAIL, false);

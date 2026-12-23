@@ -500,6 +500,5 @@ int agx_uapi_register(struct agx_device *adev)
 	if (ret)
 		return ret;
 	adev->registered = true;
-	dev_info(adev->dev, "render node registered, root only\n");
 	return 0;
 }

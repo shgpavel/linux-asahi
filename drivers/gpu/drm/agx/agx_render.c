@@ -542,8 +542,8 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 		dev_warn(adev->dev, "tiler growth request for context %u slot %u matches no pool\n",
 			 r->context, r->slot);
 	else
-		dev_info(adev->dev, "tiler pool %u: %u -> %u blocks of %u reserved, %u at most (request %u, subpipe %u)\n",
-			 id, old, now, backed, max, r->counter, r->subpipe);
+		dev_dbg(adev->dev, "tiler pool %u: %u -> %u blocks of %u reserved, %u at most (request %u, subpipe %u)\n",
+			id, old, now, backed, max, r->counter, r->subpipe);
 	return ret;
 }
 
@@ -1283,7 +1283,7 @@ void agx_render_report(struct agx_device *adev, const struct agx_rargs *a,
 		 a->lanes->fragment.event, t->work->va, c->id);
 	dev_info(adev->dev, "render notifier pending %u, scene %u, TVB counter %u, support count %u\n",
 		 st->pending, t->scene, agx_rd32(f->counter), agx_rd32(f->support_shared));
-	if (strcmp(what, "released") && (strcmp(what, "timed out") || agx_dump_on_timeout)) {
+	if (strcmp(what, "timed out") || agx_dump_on_timeout) {
 		const void *meta = a->lanes->meta + (t->work - a->lanes->work) * AGX_META_SIZE;
 
 		print_hex_dump(KERN_INFO, "agx notifier: ", DUMP_PREFIX_OFFSET, 16, 4,
@@ -1362,7 +1362,6 @@ static int agx_rdr_run(struct agx_device *adev, const struct agx_rargs *a)
 		}
 		usleep_range(500, 1000);
 	}
-	agx_render_report(adev, a, &t, &st, "released");
 	dev_info(adev->dev, "firmware retired render %u in %lld ms\n", a->lanes->published - 1,
 		 ktime_ms_delta(ktime_get(), start));
 	return 0;

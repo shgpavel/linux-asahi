@@ -77,7 +77,7 @@ static void agx_rtkit_message(void *cookie, u8 ep, u64 msg)
 		agx_uapi_kick(adev);
 		return;
 	}
-	dev_info_ratelimited(adev->dev, "endpoint %#x sent %#018llx\n", ep, msg);
+	dev_dbg_ratelimited(adev->dev, "endpoint %#x sent %#018llx\n", ep, msg);
 }
 
 static bool agx_rtkit_message_early(void *cookie, u8 ep, u64 msg)
@@ -115,7 +115,7 @@ static int agx_rtkit_shmem_setup(void *cookie, struct apple_rtkit_shmem *bfr)
 	if (!bfr->buffer)
 		return -ENOMEM;
 	bfr->is_mapped = true;
-	dev_info(adev->dev, "firmware buffer %pad+%#zx\n", &bfr->iova, bfr->size);
+	dev_dbg(adev->dev, "firmware buffer %pad+%#zx\n", &bfr->iova, bfr->size);
 	return 0;
 }
 
@@ -142,7 +142,7 @@ static void agx_log_endpoints(struct agx_device *adev)
 	for (ep = 0; ep < AGX_NR_EPS; ep++)
 		if (apple_rtkit_has_endpoint(adev->rtk, ep))
 			len += scnprintf(list + len, sizeof(list) - len, " %02x", ep);
-	dev_info(adev->dev, "endpoints:%s\n", list);
+	dev_dbg(adev->dev, "endpoints:%s\n", list);
 }
 
 static void agx_observe_region(struct agx_device *adev, enum agx_region region)
@@ -337,7 +337,7 @@ int agx_boot(struct agx_device *adev, enum agx_stop stop)
 	if (ret)
 		return agx_wedge(adev, "endpoint 0x21", ret);
 
-	dev_info(dev, "transport up in %lld ms\n", ktime_ms_delta(ktime_get(), start));
+	dev_dbg(dev, "transport up in %lld ms\n", ktime_ms_delta(ktime_get(), start));
 	agx_log_endpoints(adev);
 
 	if (stop >= AGX_STOP_INIT) {
@@ -365,24 +365,23 @@ int agx_boot(struct agx_device *adev, enum agx_stop stop)
 		if (ret)
 			return agx_wedge(adev, "compute", ret);
 	}
-	if (stop >= AGX_STOP_DISPATCH) {
+	if (stop == AGX_STOP_DISPATCH) {
 		ret = agx_dispatch(adev);
-		if (ret == -ENOENT && stop > AGX_STOP_DISPATCH)
-			dev_info(dev, "no captured dispatch installed, skipping its self-test\n");
-		else if (ret)
+		if (ret)
 			return agx_wedge(adev, "dispatch", ret);
 	}
-	if (stop >= AGX_STOP_RENDER) {
+	if (stop == AGX_STOP_RENDER) {
 		ret = agx_render(adev);
-		if (ret == -ENOENT && stop > AGX_STOP_RENDER)
-			dev_info(dev, "no captured render installed, skipping its self-test\n");
-		else if (ret)
+		if (ret)
 			return agx_wedge(adev, "render", ret);
 	}
-	if (stop >= AGX_STOP_UAPI) {
+	if (stop == AGX_STOP_UAPI) {
 		ret = agx_uapi_register(adev);
 		if (ret)
 			return agx_wedge(adev, "uapi", ret);
+		dev_info(dev, "up in %lld ms, render node registered (root only)\n",
+			 ktime_ms_delta(ktime_get(), start));
+		return 0;
 	}
 
 	msleep(AGX_SETTLE_MS);

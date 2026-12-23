@@ -127,7 +127,6 @@ static int agx_cdm_run(struct agx_device *adev, const struct agx_cdm_stream *str
 		}
 		usleep_range(500, 1000);
 	}
-	agx_cdm_report(adev, &a, &s, "released");
 	*t0 = le64_to_cpu(READ_ONCE(*(__le64 *)times));
 	*t1 = le64_to_cpu(READ_ONCE(*(__le64 *)(times + 8)));
 	if (*t1 < *t0) {
@@ -135,8 +134,8 @@ static int agx_cdm_run(struct agx_device *adev, const struct agx_cdm_stream *str
 			n, *t1, *t0);
 		return -EPROTO;
 	}
-	dev_info(adev->dev, "firmware retired compute job %u in %lld ms\n", n,
-		 ktime_ms_delta(ktime_get(), start));
+	dev_dbg(adev->dev, "firmware retired compute job %u in %lld ms\n", n,
+		ktime_ms_delta(ktime_get(), start));
 	return 0;
 }
 
