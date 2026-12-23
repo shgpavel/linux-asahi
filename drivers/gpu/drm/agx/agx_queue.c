@@ -980,7 +980,7 @@ static struct dma_fence *agx_prepare_job(struct drm_sched_job *sj, struct drm_sc
 			return NULL;
 		}
 		if (!adev->lease_fence && f) {
-			dma_fence_init(f, &agx_fence_ops, &adev->fence_lock, adev->lease_context,
+			dma_fence_init(f, &agx_fence_ops, NULL, adev->lease_context,
 				       ++adev->lease_seqno);
 			adev->lease_fence = f;
 			f = NULL;
@@ -1040,7 +1040,7 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 	int error = sj->s_fence->finished.error;
 	int ret;
 
-	dma_fence_init(job->done, &agx_fence_ops, &adev->fence_lock, q->fence_context, ++q->seqno);
+	dma_fence_init(job->done, &agx_fence_ops, NULL, q->fence_context, ++q->seqno);
 	job->done_init = true;
 	wait_event_timeout(adev->flight_wq, READ_ONCE(adev->nr_flight) < AGX_FLIGHT_MAX, HZ);
 	down_read(&adev->publish_sem);
@@ -1811,7 +1811,6 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	unsigned int i;
 
 	spin_lock_init(&adev->flight_lock);
-	spin_lock_init(&adev->fence_lock);
 	INIT_LIST_HEAD(&adev->flight);
 	INIT_DELAYED_WORK(&adev->done_work, agx_done_work);
 	adev->submit_wq = alloc_ordered_workqueue("agx-submit", 0);

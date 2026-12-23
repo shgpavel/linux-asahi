@@ -164,7 +164,6 @@ struct agx_device {
 	unsigned long events_lost;
 	u32 next_uuid;
 	spinlock_t flight_lock;
-	spinlock_t fence_lock;
 	struct list_head flight;
 	u32 nr_flight;
 	wait_queue_head_t flight_wq;

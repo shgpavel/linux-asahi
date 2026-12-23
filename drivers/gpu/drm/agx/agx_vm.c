@@ -162,7 +162,7 @@ static bool agx_vm_grown(const struct agx_vm *vm)
 static void agx_vm_trim_after(struct agx_vm *vm, unsigned long delay)
 {
 	if (READ_ONCE(agx_shrink_ms) && agx_vm_grown(vm))
-		queue_delayed_work(system_unbound_wq, &vm->trim, delay);
+		queue_delayed_work(system_dfl_wq, &vm->trim, delay);
 }
 
 static void agx_vm_trim(struct work_struct *work)
@@ -208,7 +208,7 @@ static void agx_vm_reserve_wanted(void *ctx)
 {
 	struct agx_vm *vm = ctx;
 
-	if (kref_get_unless_zero(&vm->ref) && !queue_work(system_unbound_wq, &vm->topup))
+	if (kref_get_unless_zero(&vm->ref) && !queue_work(system_dfl_wq, &vm->topup))
 		agx_vm_put(vm);
 }
 
@@ -413,7 +413,7 @@ void agx_vm_close(struct agx_vm *vm, struct drm_gem_object *obj)
 		return;
 	dma_fence_put(wait);
 	kref_get(&vm->ref);
-	if (!queue_work(system_unbound_wq, &vm->reap))
+	if (!queue_work(system_dfl_wq, &vm->reap))
 		agx_vm_put(vm);
 }
 
