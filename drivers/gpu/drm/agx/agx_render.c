@@ -36,6 +36,7 @@
 #define AGX_RDR_ALIAS_STRIDE	0x8000
 
 static_assert(AGX_CLIENT_BASE + AGX_CLIENT_SLOTS * AGX_CLIENT_STRIDE <= AGX_RDR_ALIAS);
+static_assert(AGX_RP_NR_LANES * AGX_QUEUE_WORKS >= AGX_CLIENT_SLOTS);
 #define AGX_RDR_TVB		(AGX_H + 0x220000000ULL)
 #define AGX_RDR_WORKS_MAX	((AGX_RDR_TVB - AGX_RDR_WORK) / AGX_RDR_WORK_STRIDE)
 #define AGX_RDR_TVB_STRIDE	0x40000
@@ -662,7 +663,7 @@ void agx_rlanes_unmap(struct agx_rlanes *l)
 
 	if (!c->free)
 		return;
-	clear_bit(l->window, &c->windows);
+	clear_bit(l->window, c->windows);
 	c->free(c->alloc_ctx, l->meta_va, AGX_META_SIZE * AGX_RENDER_WORKS);
 	c->free(c->alloc_ctx, l->scratch_va, AGX_RP_LANES_STRIDE - AGX_RP_SCRATCH);
 	l->meta = NULL;
