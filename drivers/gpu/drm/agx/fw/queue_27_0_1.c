@@ -34,7 +34,7 @@ int fw27_queue(void *out, const struct agx_queue_va *va)
 	q->priority[1] = cpu_to_le32(va->priority);
 	q->priority_mask = cpu_to_le64(fw27_priorities[va->priority].mask);
 	q->priority_first = cpu_to_le32(fw27_priorities[va->priority].first);
-	q->priority_last = cpu_to_le32(va->compute ? 1 : fw27_priorities[va->priority].last);
+	q->priority_last = cpu_to_le32(va->preempt ? fw27_priorities[va->priority].last : 1);
 	q->unk_48 = cpu_to_le32(U32_MAX);
 	q->uuid = cpu_to_le32(va->uuid);
 	q->context = cpu_to_le64(va->context);
