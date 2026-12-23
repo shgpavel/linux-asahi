@@ -421,7 +421,7 @@ int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 	slot = l->head;
 	t->stamp = (l->published + 1) * AGX_STAMP_STEP;
 	t->head = (slot + a->nr_deps + 1) % AGX_LANE_RING_ENTRIES;
-	t->epoch = (epoch + 1) % AGX_CHANNEL_ENTRIES;
+	t->epoch = adev->cdm_epoch + 1;
 	ret = agx_cdm_encode(adev, a, count, t->stamp);
 	if (ret)
 		goto out;
@@ -449,7 +449,8 @@ int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 	__tlbi(aside1os, AGX_ASID(a->context));
 	dsb(sy);
 	isb();
-	writel(t->epoch, adev->sgx + tail);
+	WRITE_ONCE(adev->cdm_epoch, t->epoch);
+	writel(t->epoch % AGX_CHANNEL_ENTRIES, adev->sgx + tail);
 	dsb(sy);
 	l->last_slot = l->event;
 	WRITE_ONCE(adev->slot_lane[l->event], l->queue_va);
@@ -458,7 +459,6 @@ int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 	l->last = t->stamp;
 	l->waitable = true;
 	adev->cdm_count = count;
-	adev->cdm_epoch++;
 	ret = agx_doorbell(adev, ops->work_kick(AGX_LANE_PRIORITY, AGX_STAGE_COMPUTE));
 out:
 	mutex_unlock(&adev->cdm_lock);
@@ -489,8 +489,8 @@ bool agx_cdm_released(struct agx_device *adev, const struct agx_cdm_args *a,
 	       agx_stamp_reached(s->driver_stamp, t->stamp) && !s->pending &&
 	       agx_reached(s->done, t->head, AGX_LANE_RING_ENTRIES) &&
 	       agx_reached(s->read, t->head, AGX_LANE_RING_ENTRIES) &&
-	       agx_reached(s->channel_read, t->epoch, AGX_CHANNEL_ENTRIES) &&
-	       agx_reached(s->channel_done, t->epoch, AGX_CHANNEL_ENTRIES);
+	       agx_channel_passed(s->channel_read, &adev->cdm_epoch, t->epoch) &&
+	       agx_channel_passed(s->channel_done, &adev->cdm_epoch, t->epoch);
 }
 
 bool agx_cdm_fetched(struct agx_device *adev, const struct agx_cdm_args *a,
