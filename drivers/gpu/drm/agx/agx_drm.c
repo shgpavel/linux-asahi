@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/capability.h>
-#include <linux/math64.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
-#include <asm/arch_timer.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
 #include <drm/drm_gem.h>
@@ -69,8 +67,7 @@ static int agx_ioctl_get_time(struct drm_device *drm, void *data, struct drm_fil
 
 	if (a->flags)
 		return -EINVAL;
-	a->gpu_timestamp = mul_u64_u32_div(arch_timer_read_counter(), NSEC_PER_SEC,
-					   arch_timer_get_cntfrq());
+	a->gpu_timestamp = agx_now_ns();
 	return 0;
 }
 

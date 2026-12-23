@@ -2,7 +2,10 @@
 #ifndef __AGX_LANE_H__
 #define __AGX_LANE_H__
 
+#include <linux/math64.h>
+#include <linux/time64.h>
 #include <linux/types.h>
+#include <asm/arch_timer.h>
 
 #define AGX_LANE_PRIORITY	2
 #define AGX_LANE_RING_ENTRIES	0x500
@@ -118,9 +121,19 @@ static inline bool agx_channel_passed(u32 cursor, const u32 *published, u32 epoc
 	return (s32)(now - (now - cursor) % AGX_CHANNEL_ENTRIES - epoch) >= 0;
 }
 
-static inline u64 agx_ticks_ns(u64 start, u64 end)
+static inline u64 agx_ticks_ns(u64 ticks)
 {
-	return start && end > start ? (end - start) * 125 / 3 : 0;
+	return ticks * 125 / 3;
+}
+
+static inline u64 agx_elapsed_ns(u64 start, u64 end)
+{
+	return start && end > start ? agx_ticks_ns(end - start) : 0;
+}
+
+static inline u64 agx_now_ns(void)
+{
+	return mul_u64_u32_div(arch_timer_read_counter(), NSEC_PER_SEC, arch_timer_get_cntfrq());
 }
 
 int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event);
@@ -137,6 +150,7 @@ int agx_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_all
 		  void *ctx, u32 id);
 int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 		    struct agx_cdm_ticket *t);
+void agx_cdm_span(const struct agx_cdm_args *a, u64 *start, u64 *end);
 u64 agx_cdm_busy(const struct agx_cdm_args *a);
 bool agx_cdm_released(struct agx_device *adev, const struct agx_cdm_args *a,
 		      const struct agx_cdm_ticket *t, struct agx_cdm_state *s);
