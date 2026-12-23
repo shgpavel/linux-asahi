@@ -634,7 +634,6 @@ void fw27_fragment_work(void *out, const struct agx_render *job, const struct ag
 	w->sample_size = cpu_to_le64(job->sample_size);
 	w->depth_dimensions = cpu_to_le64(job->depth_dimensions);
 
-	w->sync_grow = cpu_to_le32(job->sync_grow);
 	w->identity = cpu_to_le64(job->fragment_identity >> 32);
 	w->unk_b90 = cpu_to_le32(U32_MAX);
 	w->sampler_array = cpu_to_le64(job->sampler_array);

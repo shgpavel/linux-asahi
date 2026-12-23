@@ -16,38 +16,6 @@
 #include "agx_fw.h"
 #include "agx_uat.h"
 
-enum agx_mac_obj {
-	AGX_MAC_HWDATA,
-	AGX_MAC_REGION_C,
-	AGX_MAC_EXTRA0,
-	AGX_MAC_STATUS_B,
-	AGX_MAC_STATS1,
-	AGX_MAC_STATS2,
-	AGX_MAC_STATS3,
-	AGX_NR_MAC_OBJS,
-};
-
-struct agx_mac_word {
-	u8 obj;
-	u32 off;
-	u32 val;
-};
-
-#include "agx_mac_init.h"
-
-static bool mac_init;
-module_param(mac_init, bool, 0444);
-static unsigned int mac_init_objs = ~0U;
-module_param(mac_init_objs, uint, 0444);
-MODULE_PARM_DESC(mac_init_objs, "experiment: with mac_init, a mask of the objects to change (bit = object index)");
-static unsigned int mac_init_lo;
-module_param(mac_init_lo, uint, 0444);
-MODULE_PARM_DESC(mac_init_lo, "experiment: with mac_init, the lowest offset to change");
-static unsigned int mac_init_hi = ~0U;
-module_param(mac_init_hi, uint, 0444);
-MODULE_PARM_DESC(mac_init_hi, "experiment: with mac_init, change only words at offsets mac_init_lo..mac_init_hi");
-MODULE_PARM_DESC(mac_init, "experiment: overwrite the init data words that differ from macOS's (hypervisor dump) with macOS's values");
-
 static unsigned int fw_trace;
 module_param(fw_trace, uint, 0444);
 MODULE_PARM_DESC(fw_trace, "firmware KTrace mask, the first word of status A, which 27.0.1 copies at boot (0 default, off)");
@@ -465,32 +433,6 @@ static int agx_build_graph(struct agx_device *adev, struct agx_graph_va *va)
 	ret = adev->fw->ops->graph(&adev->board, va, get_random_u32(), &mem);
 	if (ret)
 		return ret;
-	if (mac_init) {
-		void *base[AGX_NR_MAC_OBJS] = {
-			[AGX_MAC_HWDATA] = mem.hwdata, [AGX_MAC_REGION_C] = mem.region_c,
-			[AGX_MAC_EXTRA0] = mem.extra0, [AGX_MAC_STATUS_B] = mem.status_b,
-			[AGX_MAC_STATS1] = stats[1], [AGX_MAC_STATS2] = stats[2],
-			[AGX_MAC_STATS3] = stats[3],
-		};
-		size_t size[AGX_NR_MAC_OBJS] = {
-			[AGX_MAC_HWDATA] = s->hwdata, [AGX_MAC_REGION_C] = s->region_c,
-			[AGX_MAC_EXTRA0] = s->extra0, [AGX_MAC_STATUS_B] = s->status_b,
-			[AGX_MAC_STATS1] = AGX_STATS_SIZE, [AGX_MAC_STATS2] = AGX_STATS_SIZE,
-			[AGX_MAC_STATS3] = AGX_STATS_SIZE,
-		};
-		unsigned int n = 0;
-
-		for (i = 0; i < ARRAY_SIZE(agx_mac_words); i++) {
-			const struct agx_mac_word *w = &agx_mac_words[i];
-
-			if (w->off + 4 > size[w->obj] || !(mac_init_objs & BIT(w->obj)) ||
-			    w->off < mac_init_lo || w->off > mac_init_hi)
-				continue;
-			*(__le32 *)(base[w->obj] + w->off) = cpu_to_le32(w->val);
-			n++;
-		}
-		dev_info(adev->dev, "init data: %u words set to macOS's values\n", n);
-	}
 	if (fw_trace) {
 		*(__le32 *)mem.status_a = cpu_to_le32(fw_trace);
 		adev->trace_hist = devm_kcalloc(adev->dev, AGX_TRACE_HIST, AGX_TRACE_ENTRY,

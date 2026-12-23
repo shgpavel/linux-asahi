@@ -94,7 +94,6 @@ struct agx_render {
 	u64 fragment_status;
 
 	bool request_growth;
-	bool sync_grow;
 	bool process_empty_tiles;
 };
 
