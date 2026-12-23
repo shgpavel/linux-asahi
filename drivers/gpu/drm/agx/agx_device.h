@@ -118,6 +118,7 @@ struct agx_device {
 		void *shared_state;
 		u64 support_va;
 		u64 shared_state_va;
+		struct agx_pool *pool;
 	} pool_pages[AGX_NR_POOL_IDS];
 	void *slot_table;
 	u64 subpipe_state[4];

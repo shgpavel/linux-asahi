@@ -34,10 +34,9 @@ struct agx_rctx {
 	u32 context;
 	u32 id;
 	struct agx_tvb_va tvb;
-	u32 submitted;
+	struct agx_pool pool;
 	u32 counted;
 	u32 next_scene;
-	u32 buffers;
 	u32 blocks;
 	u32 backed;
 	u32 max_blocks;
@@ -105,7 +104,9 @@ struct agx_rstate {
 
 int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space *space,
 		  agx_client_alloc alloc, void *ctx, u64 private, u64 end, u32 context, u32 id);
-void agx_rctx_reserve(struct agx_device *adev, struct agx_rctx *c);
+extern unsigned int agx_scratch_threads;
+
+void agx_rctx_reserve(struct agx_device *adev, struct agx_rctx *c, u32 frame);
 void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c, atomic_t *busy,
 		     unsigned long idle_since);
 void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c);

@@ -691,6 +691,7 @@ struct fw27_compute_support {
 	union {
 		AT(0x00, __le64 pool);
 		AT(0x08, __le32 flist_slot);
+		AT(0x0c, __le32 grows);
 		AT(0x14, __le64 directory);
 		AT(0x1c, __le32 entries);
 		AT(0x24, __le32 first);
@@ -698,6 +699,7 @@ struct fw27_compute_support {
 		AT(0x30, __le64 table);
 		AT(0x48, __le32 table_words);
 		AT(0x4c, __le64 shared_state);
+		AT(0x94, __le32 max_active);
 		u8 raw[0x100];
 	} __packed;
 };
@@ -946,6 +948,8 @@ struct fw27_ta_msq {
 		AT(0x06c, __le64 start_8a8);
 		AT(0x07c, __le32 start_uuid);
 		AT(0x190, __le64 support);
+		AT(0x198, __le64 grow_rows);
+		AT(0x1a0, __le32 grow_words);
 		AT(0x1a8, __le64 status_page);
 		AT(0x1b8, __le64 unk_1b8);
 		AT(0x1c0, __le32 event);
@@ -1035,6 +1039,8 @@ struct fw27_compute_msq {
 		AT(0x044, __le64 start_76c);
 		AT(0x050, __le32 start_uuid);
 		AT(0x160, __le64 support);
+		AT(0x168, __le64 grow_rows);
+		AT(0x170, __le32 grow_words);
 		AT(0x178, __le64 marker);
 		AT(0x188, __le64 scratch[4]);
 		AT(0x1a8, __le64 start_8b3);

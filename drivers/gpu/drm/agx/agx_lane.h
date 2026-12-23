@@ -7,6 +7,8 @@
 #include <linux/types.h>
 #include <asm/arch_timer.h>
 
+#include "agx_pool.h"
+
 #define AGX_LANE_PRIORITY	2
 #define AGX_LANE_RING_ENTRIES	0x500
 #define AGX_LANE_EVENT(index)	(32 + 3 * (index) + 2)
@@ -16,12 +18,11 @@
 #define AGX_CHANNEL_ENTRIES	256
 #define AGX_STAMP_STEP		0x100
 #define AGX_LANE_STAMP		0x1040
-#define AGX_POOL_DIRECTORY	0x7002cc0000ULL
-#define AGX_POOL_DIRECTORY_SIZE	0x18000
-#define AGX_POOL_BUFFERS	0x7003108000ULL
-#define AGX_POOL_BUFFER_STRIDE	0x208000
-#define AGX_POOL_BUFFER_SIZE	0x200000
-#define AGX_POOL_NR_BUFFERS	16
+#define AGX_CDM_DIRECTORY	0x71a0000000ULL
+#define AGX_CDM_TABLE		(AGX_CDM_DIRECTORY + AGX_POOL_DIRECTORY_SIZE + AGX_UAT_PAGE)
+#define AGX_CDM_BUFFERS		0x71b0000000ULL
+#define AGX_CDM_NR_BUFFERS	16U
+#define AGX_CDM_THREADS		8192U
 #define AGX_POOL_START		0x7000000000ULL
 #define AGX_POOL_END		0x7300000000ULL
 #define AGX_CDM_SCRATCH_SIZE	0x20000
@@ -38,8 +39,6 @@ struct agx_wait {
 	u32 uuid;
 	u32 kind;
 };
-
-typedef int (*agx_client_alloc)(void *ctx, u64 va, size_t size, u64 prot, void **cpu);
 
 struct agx_lane {
 	void *queue;
@@ -72,14 +71,6 @@ struct agx_work {
 	u64 scratch;
 	u64 marker;
 	bool used;
-};
-
-struct agx_pool {
-	void *support;
-	void *shared_state;
-	u64 support_va;
-	u64 shared_state_va;
-	u32 submitted;
 };
 
 struct agx_cdm_args {
@@ -145,8 +136,10 @@ int agx_lane_destroy_context(struct agx_device *adev, const struct agx_lane *l, 
 void agx_work_retire(struct agx_device *adev, const struct agx_work *w);
 int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc alloc, void *ctx,
 		  u64 client_va);
-int agx_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_alloc alloc,
-		  void *ctx, u32 id);
+int agx_cdm_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_alloc alloc,
+		      void *ctx, u32 id);
+void agx_cdm_pool_fini(struct agx_device *adev, struct agx_pool *pool);
+void agx_cdm_pools_reset(struct agx_device *adev);
 int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 		    struct agx_cdm_ticket *t);
 void agx_cdm_span(const struct agx_cdm_args *a, u64 *start, u64 *end);

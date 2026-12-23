@@ -274,42 +274,14 @@ int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc 
 	return alloc(ctx, w->marker, AGX_CDM_MARKER_SIZE, AGX_PROT_GPU_SHARED_RW, NULL);
 }
 
-static u64 agx_pool_page(unsigned int i)
+int agx_cdm_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_alloc alloc,
+		      void *ctx, u32 id)
 {
-	unsigned int per = AGX_POOL_BUFFER_SIZE / SZ_4K;
-
-	return AGX_POOL_BUFFERS + (u64)(i / per) * AGX_POOL_BUFFER_STRIDE + (u64)(i % per) * SZ_4K;
-}
-
-int agx_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_alloc alloc,
-		  void *ctx, u32 id)
-{
-	struct agx_compute_pool p = {
-		.directory = AGX_POOL_DIRECTORY,
-		.entries = AGX_POOL_DIRECTORY_SIZE / sizeof(u64),
-		.pages = AGX_POOL_NR_BUFFERS * (AGX_POOL_BUFFER_SIZE / SZ_4K),
-		.id = id,
-	};
 	struct agx_pool_pages *pp;
-	__le64 *dir;
-	unsigned int i;
 	int ret = 0;
 
 	if (id >= ARRAY_SIZE(adev->pool_pages))
 		return -ENOSPC;
-	ret = alloc(ctx, AGX_POOL_DIRECTORY, AGX_POOL_DIRECTORY_SIZE, AGX_PROT_GPU_SHARED_RW,
-		    (void **)&dir);
-	if (ret)
-		return ret;
-	for (i = 0; i < AGX_POOL_NR_BUFFERS; i++) {
-		ret = alloc(ctx, AGX_POOL_BUFFERS + (u64)i * AGX_POOL_BUFFER_STRIDE,
-			    AGX_POOL_BUFFER_SIZE, AGX_PROT_GPU_SHARED_RW, NULL);
-		if (ret)
-			return ret;
-	}
-	for (i = 0; i < p.pages; i++)
-		dir[i] = cpu_to_le64(agx_pool_page(i));
-
 	mutex_lock(&adev->arena_lock);
 	pp = &adev->pool_pages[id];
 	if (!pp->support)
@@ -320,16 +292,41 @@ int agx_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_all
 	mutex_unlock(&adev->arena_lock);
 	if (ret)
 		return ret;
-	memset(pp->support, 0, AGX_UAT_PAGE);
-	memset(pp->shared_state, 0, AGX_UAT_PAGE);
-	pool->support = pp->support;
-	pool->support_va = pp->support_va;
-	pool->shared_state = pp->shared_state;
-	pool->shared_state_va = pp->shared_state_va;
-	p.shared_state = pool->shared_state_va;
-	adev->fw->ops->compute_support(pool->support, &p);
-	pool->submitted = 0;
+	*pool = (struct agx_pool) {
+		.directory_va = AGX_CDM_DIRECTORY,
+		.table_va = AGX_CDM_TABLE,
+		.buffers_va = AGX_CDM_BUFFERS,
+		.support = pp->support,
+		.support_va = pp->support_va,
+		.shared_state = pp->shared_state,
+		.shared_state_va = pp->shared_state_va,
+		.id = id,
+	};
+	ret = agx_pool_setup(adev, pool, alloc, ctx, AGX_CDM_NR_BUFFERS);
+	if (ret)
+		return ret;
+	mutex_lock(&adev->cdm_lock);
+	pp->pool = pool;
+	mutex_unlock(&adev->cdm_lock);
 	return 0;
+}
+
+void agx_cdm_pool_fini(struct agx_device *adev, struct agx_pool *pool)
+{
+	mutex_lock(&adev->cdm_lock);
+	adev->pool_pages[pool->id].pool = NULL;
+	mutex_unlock(&adev->cdm_lock);
+}
+
+void agx_cdm_pools_reset(struct agx_device *adev)
+{
+	unsigned int i;
+
+	mutex_lock(&adev->cdm_lock);
+	for (i = 0; i < ARRAY_SIZE(adev->pool_pages); i++)
+		if (adev->pool_pages[i].pool)
+			agx_pool_restart(adev, adev->pool_pages[i].pool);
+	mutex_unlock(&adev->cdm_lock);
 }
 
 static int agx_cdm_encode(struct agx_device *adev, const struct agx_cdm_args *a, u32 count,
@@ -373,6 +370,8 @@ static int agx_cdm_encode(struct agx_device *adev, const struct agx_cdm_args *a,
 	ret = ops->compute_check(&job, &hw);
 	if (ret)
 		return ret;
+	hw.grow_words = agx_pool_grown(a->pool, &hw.grow_rows);
+	a->pool->buffers = a->pool->mapped;
 	ops->compute_work(w->work, &job, &hw);
 	ops->compute_microsequence(w->work + AGX_WORK_MSQ, &job, &hw);
 	if (w->used)

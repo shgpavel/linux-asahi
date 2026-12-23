@@ -691,6 +691,8 @@ void fw27_ta_microsequence(void *out, const struct agx_render_hw *hw)
 	m->start_8a8 = WORK(fw27_ta_work, work, fw_8a8);
 	m->start_uuid = cpu_to_le32(s->uuid);
 	m->support = cpu_to_le64(hw->support);
+	m->grow_rows = cpu_to_le64(hw->grow_rows);
+	m->grow_words = cpu_to_le32(hw->grow_words);
 	m->status_page = cpu_to_le64(s->status_page);
 	m->unk_1b8 = cpu_to_le64(1);
 	m->event = cpu_to_le32(s->event);
@@ -888,6 +890,8 @@ void fw27_compute_microsequence(void *out, const struct agx_compute *job,
 	m->start_76c = WORK(fw27_compute_work, work, fw_76c);
 	m->start_uuid = cpu_to_le32(uuid);
 	m->support = cpu_to_le64(hw->support);
+	m->grow_rows = cpu_to_le64(hw->grow_rows);
+	m->grow_words = cpu_to_le32(hw->grow_words);
 	m->marker = cpu_to_le64(job->marker);
 	for (i = 0; i < ARRAY_SIZE(scratch); i++)
 		m->scratch[i] = cpu_to_le64(job->scratch + scratch[i]);
@@ -931,6 +935,8 @@ void fw27_compute_support(void *out, const struct agx_compute_pool *pool)
 	memset(s, 0, sizeof(*s));
 	s->pool = cpu_to_le64(pool->id);
 	s->flist_slot = cpu_to_le32(pool->id);
+	s->grows = cpu_to_le32(1);
+	s->max_active = cpu_to_le32(1);
 	s->directory = cpu_to_le64(pool->directory);
 	s->entries = cpu_to_le32(pool->entries);
 	s->first = cpu_to_le32(pool->pages % pool->entries);
