@@ -306,6 +306,13 @@ void fw27_recovery_rebuild(void *status_b)
 	WRITE_ONCE(*(__le32 *)(status_b + FW27_SB_REBUILD), cpu_to_le32(1));
 }
 
+bool fw27_powered(const void *power)
+{
+	const struct fw27_power *p = power;
+
+	return le32_to_cpu(READ_ONCE(p->state));
+}
+
 void fw27_recovery_clear(void *const *subpipe)
 {
 	memset(subpipe[0] + FW27_TA_RECORDS, 0, FW27_NR_SLOT_RECORDS * FW27_TA_RECORD);

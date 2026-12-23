@@ -345,6 +345,7 @@ struct fw27_power {
 		AT(0x0010, __le32 util_a_count);
 		AT(0x0014, __le32 util_a_scale);
 		AT(0x002c, __le32 util_a_flags[2]);
+		AT(0x0038, __le32 state);
 		AT(0x003c, __le32 util_a_range[4]);
 		AT(0x0050, __le32 util_a_percent);
 		AT(0x0060, __le32 util_b_count);
@@ -1083,6 +1084,7 @@ u32 fw27_recovery_fault(const void *status_b);
 bool fw27_recovery_victim(const void *status_b, u32 i, struct agx_victim *v);
 u64 fw27_recovery_stop(u64 count);
 void fw27_recovery_rebuild(void *status_b);
+bool fw27_powered(const void *power);
 bool fw27_soft_faults(void);
 void fw27_recovery_clear(void *const *subpipe);
 u32 fw27_notifier_pending(const void *notifier);

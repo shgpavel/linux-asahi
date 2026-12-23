@@ -236,6 +236,7 @@ struct agx_fw_ops {
 	bool (*recovery_victim)(const void *status_b, u32 i, struct agx_victim *v);
 	u64 (*recovery_stop)(u64 count);
 	void (*recovery_rebuild)(void *status_b);
+	bool (*powered)(const void *power);
 	bool (*soft_faults)(void);
 	void (*recovery_clear)(void *const *subpipe);
 	u32 (*notifier_pending)(const void *notifier);
