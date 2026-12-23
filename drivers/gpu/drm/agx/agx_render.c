@@ -136,10 +136,6 @@ static const char * const agx_rdr_view_names[] = {
 	[AGX_RDR_VIEW_NONE] = "none",
 };
 
-static char *render_alias = "none";
-module_param(render_alias, charp, 0444);
-MODULE_PARM_DESC(render_alias, "client view of the TA and fragment Work pages: rw (Gravity's alias), ro, none (default; the firmware reads the register lists through its own context)");
-
 static char *render_pages = "rw";
 module_param(render_pages, charp, 0444);
 MODULE_PARM_DESC(render_pages, "client view of the firmware's tiler page list: rw (default; the tiler writes it through the client context), ro, none");
@@ -677,13 +673,10 @@ int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rc
 		    u32 index, u32 uuid_ta, u32 uuid_fragment)
 {
 	struct agx_rwork_store *reuse;
-	int view = agx_rdr_view(adev, "render_alias", render_alias);
 	u64 window = c->private + AGX_RP_LANES + (u64)slot * AGX_RP_LANES_STRIDE;
 	unsigned int i, first;
 	int ret;
 
-	if (view < 0)
-		return view;
 	if (slot >= AGX_RP_NR_LANES)
 		return -EINVAL;
 	memset(l, 0, sizeof(*l));
@@ -748,9 +741,6 @@ int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rc
 			if (!reuse)
 				ret = agx_space_map(&adev->ctx_low, alias, page, AGX_UAT_PAGE,
 						    AGX_PROT_GPU_SHARED_RW);
-			if (!ret && view != AGX_RDR_VIEW_NONE)
-				ret = agx_space_map(c->space, alias, page, AGX_UAT_PAGE,
-						    agx_rdr_view_prot[view]);
 		}
 	}
 	if (ret) {
@@ -1433,8 +1423,8 @@ static int agx_rdr_setup(struct agx_device *adev)
 			      AGX_RDR_UUID_FRAGMENT);
 	if (ret)
 		return ret;
-	dev_info(adev->dev, "render views: Work alias %s, tiler page list %s; %u tiler blocks\n",
-		 render_alias, render_pages, r->rctx.blocks);
+	dev_info(adev->dev, "render views: tiler page list %s; %u tiler blocks\n", render_pages,
+		 r->rctx.blocks);
 	adev->rdr = r;
 	return 0;
 }
