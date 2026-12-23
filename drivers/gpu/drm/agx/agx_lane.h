@@ -139,6 +139,8 @@ int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc 
 int agx_cdm_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_alloc alloc,
 		      void *ctx, u32 id);
 void agx_cdm_pool_fini(struct agx_device *adev, struct agx_pool *pool);
+void agx_cdm_pool_shrink(struct agx_device *adev, struct agx_pool *pool, agx_client_free free,
+			 void *ctx);
 void agx_cdm_pools_reset(struct agx_device *adev);
 int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 		    struct agx_cdm_ticket *t);

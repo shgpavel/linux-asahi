@@ -23,6 +23,7 @@
 struct agx_device;
 
 typedef int (*agx_client_alloc)(void *ctx, u64 va, size_t size, u64 prot, void **cpu);
+typedef int (*agx_client_free)(void *ctx, u64 va, size_t size);
 
 struct agx_pool {
 	u64 directory_va;
@@ -35,6 +36,7 @@ struct agx_pool {
 	u64 support_va;
 	u64 shared_state_va;
 	u32 id;
+	u32 initial;
 	u32 buffers;
 	u32 mapped;
 	u32 submitted;
@@ -46,5 +48,8 @@ void agx_pool_restart(struct agx_device *adev, struct agx_pool *p);
 int agx_pool_reserve(struct agx_pool *p, agx_client_alloc alloc, void *ctx, struct mutex *lock,
 		     u32 frame, u32 threads);
 u32 agx_pool_grown(const struct agx_pool *p, u64 *rows);
+bool agx_pool_unloaded(struct agx_device *adev, const struct agx_pool *p);
+u32 agx_pool_shrink(struct agx_pool *p);
+void agx_pool_unmap(const struct agx_pool *p, agx_client_free free, void *ctx, u32 buffers);
 
 #endif

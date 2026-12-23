@@ -153,13 +153,53 @@ void agx_pool_id_put(struct agx_device *adev, u32 id)
 	mutex_unlock(&adev->arena_lock);
 }
 
+static bool agx_vm_grown(const struct agx_vm *vm)
+{
+	return (vm->rctx && agx_rctx_grown(vm->rctx)) ||
+	       (vm->pool_id && vm->pool.mapped > vm->pool.initial);
+}
+
+static void agx_vm_trim_after(struct agx_vm *vm, unsigned long delay)
+{
+	if (READ_ONCE(agx_shrink_ms) && agx_vm_grown(vm))
+		queue_delayed_work(system_unbound_wq, &vm->trim, delay);
+}
+
+static void agx_vm_trim(struct work_struct *work)
+{
+	struct agx_vm *vm = container_of(to_delayed_work(work), struct agx_vm, trim);
+	unsigned long wait = msecs_to_jiffies(READ_ONCE(agx_shrink_ms)), idle, left = wait;
+
+	mutex_lock(&vm->lock);
+	if (wait && !atomic_read(&vm->busy)) {
+		idle = jiffies - READ_ONCE(vm->idle_since);
+		if (idle < wait) {
+			left = wait - idle;
+		} else {
+			if (vm->rctx && agx_rctx_grown(vm->rctx))
+				agx_rctx_shrink(vm->adev, vm->rctx);
+			if (vm->pool_id && vm->pool.mapped > vm->pool.initial)
+				agx_cdm_pool_shrink(vm->adev, &vm->pool, agx_vm_unalloc, vm);
+		}
+	}
+	agx_vm_trim_after(vm, left);
+	mutex_unlock(&vm->lock);
+}
+
+void agx_vm_reserve(struct agx_vm *vm, u32 frame)
+{
+	if (!vm->rctx)
+		return;
+	agx_rctx_reserve(vm->adev, vm->rctx, frame);
+	agx_vm_trim_after(vm, msecs_to_jiffies(READ_ONCE(agx_shrink_ms)));
+}
+
 static void agx_vm_topup(struct work_struct *work)
 {
 	struct agx_vm *vm = container_of(work, struct agx_vm, topup);
 
 	mutex_lock(&vm->lock);
-	if (vm->rctx)
-		agx_rctx_reserve(vm->adev, vm->rctx, 0);
+	agx_vm_reserve(vm, 0);
 	mutex_unlock(&vm->lock);
 	agx_vm_put(vm);
 }
@@ -184,8 +224,7 @@ static void agx_vm_reserve_held(void *ctx)
 	struct agx_vm *vm = ctx;
 
 	mutex_lock(&vm->lock);
-	if (vm->rctx)
-		agx_rctx_reserve(vm->adev, vm->rctx, 0);
+	agx_vm_reserve(vm, 0);
 	mutex_unlock(&vm->lock);
 	agx_vm_put(vm);
 }
@@ -209,8 +248,10 @@ int agx_vm_compute(struct agx_vm *vm, u32 frame)
 		agx_vm_flush(vm);
 		vm->pool_id = id;
 	}
-	return agx_pool_reserve(&vm->pool, agx_vm_alloc, vm, &adev->cdm_lock, frame,
-				max(READ_ONCE(agx_scratch_threads), AGX_CDM_THREADS));
+	ret = agx_pool_reserve(&vm->pool, agx_vm_alloc, vm, &adev->cdm_lock, frame,
+			       max(READ_ONCE(agx_scratch_threads), AGX_CDM_THREADS));
+	agx_vm_trim_after(vm, msecs_to_jiffies(READ_ONCE(agx_shrink_ms)));
+	return ret;
 }
 
 int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out)
@@ -441,6 +482,7 @@ struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kern
 	init_waitqueue_head(&vm->idle);
 	INIT_WORK(&vm->topup, agx_vm_topup);
 	INIT_WORK(&vm->reap, agx_vm_reap);
+	INIT_DELAYED_WORK(&vm->trim, agx_vm_trim);
 	vm->adev = adev;
 	vm->kernel_start = kernel_start;
 	vm->kernel_end = kernel_end;
@@ -489,6 +531,7 @@ static void agx_vm_release(struct kref *ref)
 {
 	struct agx_vm *vm = container_of(ref, struct agx_vm, ref);
 
+	cancel_delayed_work_sync(&vm->trim);
 	if (vm->slot)
 		agx_vm_ttb(vm, false);
 	agx_vm_free(vm);

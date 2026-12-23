@@ -87,17 +87,20 @@ static const struct dma_fence_ops agx_fence_ops = {
 	.get_timeline_name = agx_fence_timeline,
 };
 
-static void agx_job_uncount(struct agx_job *job)
+static void agx_vm_release_busy(struct agx_vm *vm)
 {
-	struct agx_vm *vm = job->q->vm;
-
-	if (!job->counted)
-		return;
-	job->counted = false;
 	if (atomic_dec_and_test(&vm->busy)) {
 		WRITE_ONCE(vm->idle_since, jiffies);
 		wake_up_all(&vm->idle);
 	}
+}
+
+static void agx_job_uncount(struct agx_job *job)
+{
+	if (!job->counted)
+		return;
+	job->counted = false;
+	agx_vm_release_busy(job->q->vm);
 }
 
 static void agx_flight_note(struct agx_device *adev)
@@ -1491,10 +1494,8 @@ static int agx_queue_render(struct agx_queue *q, u64 scratch, bool exclusive, u3
 		spin_unlock(&adev->flight_lock);
 	}
 	ret = agx_rlanes_reserve(adev, q->rlanes, scratch, exclusive);
-	if (!ret) {
-		agx_rctx_shrink(adev, c, &vm->busy, READ_ONCE(vm->idle_since));
-		agx_rctx_reserve(adev, c, frame);
-	}
+	if (!ret)
+		agx_vm_reserve(vm, frame);
 out:
 	mutex_unlock(&vm->lock);
 	return ret;
@@ -1635,8 +1636,8 @@ static int agx_check_barriers(const struct agx_cmd *args, unsigned int n)
 	return 0;
 }
 
-int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
-		     const void *syncs, u32 in, u32 out)
+static int agx_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
+		      const void *syncs, u32 in, u32 out)
 {
 	const struct drm_asahi_sync *s = syncs;
 	struct agx_job *jobs[AGX_MAX_COMMANDS] = {};
@@ -1791,6 +1792,17 @@ out_args:
 			agx_ts_put(args[i].ts[k]);
 	kfree(o);
 	kfree(args);
+	return ret;
+}
+
+int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
+		     const void *syncs, u32 in, u32 out)
+{
+	int ret;
+
+	atomic_inc(&q->vm->busy);
+	ret = agx_submit(q, file, cmds, size, syncs, in, out);
+	agx_vm_release_busy(q->vm);
 	return ret;
 }
 

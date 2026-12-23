@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include <linux/device.h>
 #include <linux/math64.h>
 #include <linux/string.h>
 
@@ -62,6 +63,7 @@ int agx_pool_setup(struct agx_device *adev, struct agx_pool *p, agx_client_alloc
 	p->mapped = agx_pool_extend(p, alloc, ctx, buffers);
 	if (p->mapped < buffers)
 		return -ENOMEM;
+	p->initial = buffers;
 	agx_pool_restart(adev, p);
 	return 0;
 }
@@ -85,4 +87,29 @@ u32 agx_pool_grown(const struct agx_pool *p, u64 *rows)
 {
 	*rows = p->mapped > p->buffers ? p->table_va + p->buffers * AGX_POOL_ROW_WORDS * sizeof(u64) : 0;
 	return (p->mapped - p->buffers) * AGX_POOL_ROW_WORDS;
+}
+
+bool agx_pool_unloaded(struct agx_device *adev, const struct agx_pool *p)
+{
+	bool unloaded = adev->fw->ops->pool_unloaded(p->support, p->submitted);
+
+	if (!unloaded)
+		dev_dbg(adev->dev, "pool %u: idle, but still loaded after %u works\n", p->id,
+			p->submitted);
+	return unloaded;
+}
+
+u32 agx_pool_shrink(struct agx_pool *p)
+{
+	u32 buffers = p->mapped;
+
+	p->mapped = p->initial;
+	return buffers;
+}
+
+void agx_pool_unmap(const struct agx_pool *p, agx_client_free free, void *ctx, u32 buffers)
+{
+	if (buffers > p->mapped)
+		free(ctx, p->buffers_va + p->mapped * AGX_POOL_BUFFER_STRIDE,
+		     (buffers - p->mapped) * AGX_POOL_BUFFER_STRIDE);
 }

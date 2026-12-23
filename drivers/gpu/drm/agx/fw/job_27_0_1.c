@@ -946,6 +946,13 @@ void fw27_compute_support(void *out, const struct agx_compute_pool *pool)
 	s->shared_state = cpu_to_le64(pool->shared_state);
 }
 
+bool fw27_pool_unloaded(const void *support, u32 submitted)
+{
+	const struct fw27_compute_support *s = support;
+
+	return READ_ONCE(s->finished) == cpu_to_le64(submitted);
+}
+
 static void fw27_put32(void *out, u32 off, u32 v)
 {
 	*(__le32 *)(out + off) = cpu_to_le32(v);

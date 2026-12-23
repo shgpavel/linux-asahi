@@ -43,7 +43,7 @@ struct agx_rctx {
 	void (*reserve_wanted)(void *ctx);
 	bool (*hold)(void *ctx);
 	void (*reserve_held)(void *ctx);
-	int (*free)(void *ctx, u64 va, size_t size);
+	agx_client_free free;
 	u32 initial_blocks;
 	u32 wanted;
 	DECLARE_BITMAP(windows, AGX_RP_NR_LANES);
@@ -105,10 +105,11 @@ struct agx_rstate {
 int agx_rctx_init(struct agx_device *adev, struct agx_rctx *c, struct agx_space *space,
 		  agx_client_alloc alloc, void *ctx, u64 private, u64 end, u32 context, u32 id);
 extern unsigned int agx_scratch_threads;
+extern unsigned int agx_shrink_ms;
 
 void agx_rctx_reserve(struct agx_device *adev, struct agx_rctx *c, u32 frame);
-void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c, atomic_t *busy,
-		     unsigned long idle_since);
+bool agx_rctx_grown(const struct agx_rctx *c);
+void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c);
 void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c);
 void agx_render_reset(struct agx_device *adev);
 int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r);
