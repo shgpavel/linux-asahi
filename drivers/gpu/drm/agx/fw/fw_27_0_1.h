@@ -699,6 +699,7 @@ struct fw27_compute_support {
 		AT(0x30, __le64 table);
 		AT(0x48, __le32 table_words);
 		AT(0x4c, __le64 shared_state);
+		AT(0x54, __le64 finished);
 		AT(0x94, __le32 max_active);
 		u8 raw[0x100];
 	} __packed;
@@ -1133,6 +1134,7 @@ void fw27_compute_work(void *out, const struct agx_compute *job,
 void fw27_compute_microsequence(void *out, const struct agx_compute *job,
 				const struct agx_compute_hw *hw);
 void fw27_compute_support(void *out, const struct agx_compute_pool *pool);
+bool fw27_pool_unloaded(const void *support, u32 submitted);
 void fw27_tvb_page(void *out, const struct agx_tvb_va *tvb, u64 va);
 void fw27_buffer_descriptor(void *out, u64 page_list, u32 pages, u32 head, u32 tail, bool valid);
 

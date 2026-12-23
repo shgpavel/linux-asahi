@@ -116,6 +116,7 @@ static const struct agx_fw_ops fw27_ops = {
 	.compute_work = fw27_compute_work,
 	.compute_microsequence = fw27_compute_microsequence,
 	.compute_support = fw27_compute_support,
+	.pool_unloaded = fw27_pool_unloaded,
 	.tvb_page = fw27_tvb_page,
 	.buffer_descriptor = fw27_buffer_descriptor,
 };

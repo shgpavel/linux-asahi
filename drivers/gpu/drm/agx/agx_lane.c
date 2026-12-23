@@ -318,6 +318,25 @@ void agx_cdm_pool_fini(struct agx_device *adev, struct agx_pool *pool)
 	mutex_unlock(&adev->cdm_lock);
 }
 
+void agx_cdm_pool_shrink(struct agx_device *adev, struct agx_pool *pool, agx_client_free free,
+			 void *ctx)
+{
+	u32 buffers;
+
+	mutex_lock(&adev->cdm_lock);
+	if (!agx_pool_unloaded(adev, pool)) {
+		mutex_unlock(&adev->cdm_lock);
+		return;
+	}
+	buffers = agx_pool_shrink(pool);
+	agx_pool_restart(adev, pool);
+	wmb();
+	mutex_unlock(&adev->cdm_lock);
+	agx_pool_unmap(pool, free, ctx, buffers);
+	dev_dbg(adev->dev, "compute pool %u: idle, %u -> %u buffers\n", pool->id, buffers,
+		pool->mapped);
+}
+
 void agx_cdm_pools_reset(struct agx_device *adev)
 {
 	unsigned int i;

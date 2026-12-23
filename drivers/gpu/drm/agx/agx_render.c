@@ -166,9 +166,9 @@ static bool render_records = true;
 module_param(render_records, bool, 0444);
 MODULE_PARM_DESC(render_records, "TA and 3D microsequences point at the firmware's own subpipe records (main + 0x254 + 4 and main + 0x25c + 8, as Gravity), which its tiler-overflow handling reads (default on); off: a private page per lane");
 
-static unsigned int tvb_shrink_ms = 5000;
-module_param(tvb_shrink_ms, uint, 0644);
-MODULE_PARM_DESC(tvb_shrink_ms, "return a GPU context's grown tiler blocks after it has been idle this long (default 5000; 0 never)");
+unsigned int agx_shrink_ms = 5000;
+module_param_named(shrink_ms, agx_shrink_ms, uint, 0644);
+MODULE_PARM_DESC(shrink_ms, "return the grown tiler and shader memory of an address space after it has been idle this long (default 5000; 0 never)");
 
 static unsigned int tvb_growth = 9;
 module_param(tvb_growth, uint, 0644);
@@ -480,18 +480,19 @@ void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c)
 	mutex_unlock(&adev->render_lock);
 }
 
-void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c, atomic_t *busy,
-		     unsigned long idle_since)
+bool agx_rctx_grown(const struct agx_rctx *c)
 {
-	u32 keep = c->initial_blocks, backed, n;
+	return c->pool.mapped > c->pool.initial || c->backed > c->initial_blocks * agx_tvb_growth();
+}
+
+void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c)
+{
+	u32 keep = c->initial_blocks, backed, buffers, n;
 	struct agx_rfw *f;
 
-	if (!tvb_shrink_ms || !c->free || READ_ONCE(c->backed) <= keep * agx_tvb_growth() ||
-	    !time_after(jiffies, idle_since + msecs_to_jiffies(tvb_shrink_ms)))
-		return;
 	mutex_lock(&adev->render_lock);
 	f = adev->rfw[c->id];
-	if (atomic_read(busy) || !f || f->rctx != c) {
+	if (!f || f->rctx != c || !agx_pool_unloaded(adev, &c->pool)) {
 		mutex_unlock(&adev->render_lock);
 		return;
 	}
@@ -499,12 +500,15 @@ void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c, atomic_t *busy
 	c->blocks = keep;
 	c->backed = keep;
 	c->wanted = 0;
+	buffers = agx_pool_shrink(&c->pool);
 	agx_rctx_restart(adev, c, f);
 	mutex_unlock(&adev->render_lock);
 	for (n = keep; n < backed; n++)
 		c->free(c->alloc_ctx, agx_rctx_block_va(c, n), AGX_TVB_BLOCK_SIZE);
+	agx_pool_unmap(&c->pool, c->free, c->alloc_ctx, buffers);
 	agx_rdr_flush(c->context);
-	dev_dbg(adev->dev, "tiler pool %u: idle, %u -> %u blocks\n", c->id, backed, keep);
+	dev_dbg(adev->dev, "render pool %u: idle, %u -> %u tiler blocks, %u -> %u buffers\n", c->id,
+		backed, keep, buffers, c->pool.mapped);
 }
 
 void agx_rctx_reserve(struct agx_device *adev, struct agx_rctx *c, u32 frame)
