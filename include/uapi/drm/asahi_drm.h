@@ -215,6 +215,8 @@ enum drm_asahi_feature {
 	DRM_ASAHI_FEATURE_SOFT_FAULTS = (1UL) << 0,
 
 	DRM_ASAHI_FEATURE_FRAGMENT_BARRIER = (1UL) << 29,
+
+	DRM_ASAHI_FEATURE_SCRATCH_SIZE = (1UL) << 28,
 };
 
 /**

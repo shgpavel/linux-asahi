@@ -812,6 +812,7 @@ static int agx_recover_once(struct agx_device *adev)
 			agx_channels_show(adev);
 			agx_reset_lanes(adev);
 			agx_render_reset(adev);
+			agx_cdm_pools_reset(adev);
 			if (agx_reset_work_cursors(adev))
 				dev_warn(adev->dev, "work channel cursors did not reset\n");
 			adev->cdm_epoch = 0;
@@ -1421,7 +1422,7 @@ static int agx_parse_compute(struct agx_queue *q, struct agx_file *f, const void
 	memcpy(&c, payload, min_t(u32, size, sizeof(c)));
 	if (c.flags)
 		return -EINVAL;
-	if (c.helper.binary || c.helper.cfg)
+	if (c.helper.binary || c.helper.data)
 		return -EOPNOTSUPP;
 	if (!c.cdm_ctrl_stream_base || c.cdm_ctrl_stream_base & 3 ||
 	    c.cdm_ctrl_stream_end <= c.cdm_ctrl_stream_base || c.cdm_ctrl_stream_end & 3 ||
@@ -1430,7 +1431,7 @@ static int agx_parse_compute(struct agx_queue *q, struct agx_file *f, const void
 		return -EINVAL;
 
 	mutex_lock(&q->vm->lock);
-	ret = agx_vm_compute(q->vm);
+	ret = agx_vm_compute(q->vm, c.helper.cfg);
 	mutex_unlock(&q->vm->lock);
 	if (ret)
 		return ret;
@@ -1448,7 +1449,7 @@ static int agx_parse_compute(struct agx_queue *q, struct agx_file *f, const void
 	return ret;
 }
 
-static int agx_queue_render(struct agx_queue *q, u64 scratch, bool exclusive)
+static int agx_queue_render(struct agx_queue *q, u64 scratch, bool exclusive, u32 frame)
 {
 	struct agx_device *adev = q->adev;
 	struct agx_vm *vm = q->vm;
@@ -1492,7 +1493,7 @@ static int agx_queue_render(struct agx_queue *q, u64 scratch, bool exclusive)
 	ret = agx_rlanes_reserve(adev, q->rlanes, scratch, exclusive);
 	if (!ret) {
 		agx_rctx_shrink(adev, c, &vm->busy, READ_ONCE(vm->idle_since));
-		agx_rctx_reserve(adev, c);
+		agx_rctx_reserve(adev, c, frame);
 	}
 out:
 	mutex_unlock(&vm->lock);
@@ -1528,7 +1529,8 @@ static int agx_parse_render(struct agx_queue *q, struct agx_file *f, const void 
 			return ret;
 	}
 	a->exclusive = scratch > AGX_RDR_SCRATCH_SLOT;
-	ret = agx_queue_render(q, scratch, a->exclusive);
+	ret = agx_queue_render(q, scratch, a->exclusive,
+			       max(c->vertex_helper.cfg, c->fragment_helper.cfg));
 	if (ret)
 		return ret;
 	a->lanes = q->rlanes;

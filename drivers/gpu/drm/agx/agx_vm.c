@@ -159,7 +159,7 @@ static void agx_vm_topup(struct work_struct *work)
 
 	mutex_lock(&vm->lock);
 	if (vm->rctx)
-		agx_rctx_reserve(vm->adev, vm->rctx);
+		agx_rctx_reserve(vm->adev, vm->rctx, 0);
 	mutex_unlock(&vm->lock);
 	agx_vm_put(vm);
 }
@@ -185,30 +185,32 @@ static void agx_vm_reserve_held(void *ctx)
 
 	mutex_lock(&vm->lock);
 	if (vm->rctx)
-		agx_rctx_reserve(vm->adev, vm->rctx);
+		agx_rctx_reserve(vm->adev, vm->rctx, 0);
 	mutex_unlock(&vm->lock);
 	agx_vm_put(vm);
 }
 
-int agx_vm_compute(struct agx_vm *vm)
+int agx_vm_compute(struct agx_vm *vm, u32 frame)
 {
+	struct agx_device *adev = vm->adev;
 	int id, ret;
 
-	if (vm->pool_id)
-		return 0;
-	id = agx_pool_id_get(vm->adev);
-	if (id < 0)
-		return id;
-	ret = agx_pool_init(vm->adev, &vm->pool, agx_vm_alloc, vm, id);
-	if (ret) {
-		agx_vm_unalloc(vm, AGX_POOL_DIRECTORY, AGX_POOL_BUFFERS - AGX_POOL_DIRECTORY +
-			       AGX_POOL_NR_BUFFERS * AGX_POOL_BUFFER_STRIDE);
-		agx_pool_id_put(vm->adev, id);
-		return ret;
+	if (!vm->pool_id) {
+		id = agx_pool_id_get(adev);
+		if (id < 0)
+			return id;
+		ret = agx_cdm_pool_init(adev, &vm->pool, agx_vm_alloc, vm, id);
+		if (ret) {
+			agx_vm_unalloc(vm, AGX_CDM_DIRECTORY,
+				       AGX_CDM_BUFFERS + AGX_POOL_SPAN - AGX_CDM_DIRECTORY);
+			agx_pool_id_put(adev, id);
+			return ret;
+		}
+		agx_vm_flush(vm);
+		vm->pool_id = id;
 	}
-	agx_vm_flush(vm);
-	vm->pool_id = id;
-	return 0;
+	return agx_pool_reserve(&vm->pool, agx_vm_alloc, vm, &adev->cdm_lock, frame,
+				max(READ_ONCE(agx_scratch_threads), AGX_CDM_THREADS));
 }
 
 int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out)
@@ -395,6 +397,8 @@ static void agx_vm_free(struct agx_vm *vm)
 
 	if (vm->rctx)
 		agx_rctx_fini(vm->adev, vm->rctx);
+	if (vm->pool_id)
+		agx_cdm_pool_fini(vm->adev, &vm->pool);
 	agx_vm_maps_put(&vm->maps);
 	list_for_each_entry_safe(a, at, &vm->allocs, node) {
 		agx_backing_free(vm->adev, a->backing);

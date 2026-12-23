@@ -59,7 +59,7 @@ static int agx_cdm_setup(struct agx_device *adev)
 	c = devm_kzalloc(adev->dev, sizeof(*c), GFP_KERNEL);
 	if (!c)
 		return -ENOMEM;
-	ret = agx_pool_init(adev, &c->pool, agx_cdm_client_alloc, adev, AGX_CDM_POOL_ID) ?:
+	ret = agx_cdm_pool_init(adev, &c->pool, agx_cdm_client_alloc, adev, AGX_CDM_POOL_ID) ?:
 	      agx_lane_init(adev, &c->lane, AGX_CDM_UUID, AGX_LANE_EVENT(0)) ?:
 	      agx_cdm_client_alloc(adev, AGX_CDM_STREAM, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RO,
 				   &c->stream);

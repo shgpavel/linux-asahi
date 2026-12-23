@@ -126,6 +126,8 @@ struct agx_render_hw {
 	u64 scene;
 	u64 empty;
 	u64 support;
+	u64 grow_rows;
+	u32 grow_words;
 	u32 pool_slot;
 	u32 context;
 };
@@ -148,6 +150,8 @@ struct agx_compute_hw {
 	u64 queue;
 	u64 stats;
 	u64 support;
+	u64 grow_rows;
+	u32 grow_words;
 	u64 notifier;
 	u64 driver_stamp;
 	u64 fw_stamp;

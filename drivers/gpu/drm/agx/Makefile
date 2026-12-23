@@ -8,6 +8,7 @@ agx-y := \
 	agx_payload.o \
 	agx_render.o \
 	agx_lane.o \
+	agx_pool.o \
 	agx_drm.o \
 	agx_vm.o \
 	agx_queue.o \
