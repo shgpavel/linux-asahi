@@ -39,6 +39,8 @@
 #define AGX_RECOVERY_SHOWN	8
 #define AGX_RECOVERY_ROUNDS	3
 #define AGX_QUIESCE_MS		2000
+#define AGX_POWER_OFF_MS	500
+#define AGX_POWER_OFF_SETTLE_US	2000
 
 struct agx_quarantined {
 	struct list_head node;
@@ -858,7 +860,7 @@ static int agx_recover_once(struct agx_device *adev)
 static void agx_quiesce(struct agx_device *adev)
 {
 	unsigned long end = jiffies + msecs_to_jiffies(AGX_QUIESCE_MS);
-	bool idle;
+	bool idle, on;
 
 	for (;;) {
 		spin_lock(&adev->flight_lock);
@@ -869,9 +871,16 @@ static void agx_quiesce(struct agx_device *adev)
 		agx_uapi_kick(adev);
 		usleep_range(1000, 2000);
 	}
-	if (!idle)
+	if (!idle) {
 		dev_info(adev->dev, "jobs still in flight after %u ms; resetting the GPU anyway\n",
 			 AGX_QUIESCE_MS);
+		return;
+	}
+	if (read_poll_timeout(adev->fw->ops->powered, on, !on, 100,
+			      AGX_POWER_OFF_MS * USEC_PER_MSEC, false, adev->power))
+		dev_info(adev->dev, "the idle GPU is still powered after %u ms; resetting it anyway\n",
+			 AGX_POWER_OFF_MS);
+	usleep_range(AGX_POWER_OFF_SETTLE_US, 2 * AGX_POWER_OFF_SETTLE_US);
 }
 
 static void agx_recovery_work(struct work_struct *work)
@@ -883,8 +892,7 @@ static void agx_recovery_work(struct work_struct *work)
 
 	down_write(&adev->publish_sem);
 	spin_lock(&adev->flight_lock);
-	quiesce = adev->recovery_quiesce;
-	adev->recovery_quiesce = false;
+	quiesce = adev->recovery_forced;
 	spin_unlock(&adev->flight_lock);
 	if (quiesce)
 		agx_quiesce(adev);
@@ -975,10 +983,8 @@ static struct dma_fence *agx_prepare_job(struct drm_sched_job *sj, struct drm_sc
 		wait = adev->lease_fence ? dma_fence_get(adev->lease_fence) : NULL;
 		held = adev->events_held;
 		force = !adev->recovery_forced && agx_lease_stuck(adev);
-		if (force) {
+		if (force)
 			adev->recovery_forced = true;
-			adev->recovery_quiesce = true;
-		}
 		spin_unlock(&adev->flight_lock);
 		if (force) {
 			dev_info(adev->dev, "no queue event slot will free (%#lx held, %#lx lost); resetting the GPU\n",
