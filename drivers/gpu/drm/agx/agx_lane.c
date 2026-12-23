@@ -70,9 +70,9 @@ static bool agx_stamp_reached(u32 stamp, u32 target)
 	return (s32)(stamp - target) >= 0;
 }
 
-static bool compute_preempt;
+static bool compute_preempt = true;
 module_param(compute_preempt, bool, 0644);
-MODULE_PARM_DESC(compute_preempt, "mark compute queues preemptible, which arms the firmware's context-switch watchdog (default off)");
+MODULE_PARM_DESC(compute_preempt, "mark compute queues preemptible, as macOS does; without it geometry-heavy renders stall next to compute (default on)");
 
 struct agx_lane_store {
 	struct list_head node;
