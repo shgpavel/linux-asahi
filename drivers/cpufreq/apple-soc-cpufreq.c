@@ -60,6 +60,7 @@
 #define APPLE_DVFS_PLL_FACTOR_DIV	GENMASK(15, 0)
 
 #define APPLE_DVFS_TRANSITION_TIMEOUT 400
+#define APPLE_DVFS_TRANSITION_DELAY 2000
 
 #define BUSY_PERCENT		60
 
@@ -317,6 +318,7 @@ static int apple_soc_cpufreq_init(struct cpufreq_policy *policy)
 		transition_latency = APPLE_DVFS_TRANSITION_TIMEOUT * NSEC_PER_USEC;
 
 	policy->cpuinfo.transition_latency = transition_latency;
+	policy->transition_delay_us = APPLE_DVFS_TRANSITION_DELAY;
 	policy->dvfs_possible_from_any_cpu = true;
 	policy->fast_switch_possible = true;
 	policy->suspend_freq = freq_table[0].frequency;
