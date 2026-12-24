@@ -68,8 +68,8 @@ int agx_pool_setup(struct agx_device *adev, struct agx_pool *p, agx_client_alloc
 	return 0;
 }
 
-int agx_pool_reserve(struct agx_pool *p, agx_client_alloc alloc, void *ctx, struct mutex *lock,
-		     u32 frame, u32 threads)
+int agx_pool_reserve(struct agx_device *adev, struct agx_pool *p, agx_client_alloc alloc, void *ctx,
+		     struct mutex *lock, u32 frame, u32 threads)
 {
 	u32 want = min_t(u64, DIV_ROUND_UP_ULL((u64)frame * threads, AGX_POOL_BUFFER_SIZE),
 			 AGX_POOL_MAX_BUFFERS), n;
@@ -79,6 +79,8 @@ int agx_pool_reserve(struct agx_pool *p, agx_client_alloc alloc, void *ctx, stru
 	n = agx_pool_extend(p, alloc, ctx, want);
 	mutex_lock(lock);
 	p->mapped = n;
+	if (!p->submitted)
+		agx_pool_restart(adev, p);
 	mutex_unlock(lock);
 	return n < want ? -ENOMEM : 0;
 }

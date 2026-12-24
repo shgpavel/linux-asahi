@@ -45,8 +45,8 @@ struct agx_pool {
 int agx_pool_setup(struct agx_device *adev, struct agx_pool *p, agx_client_alloc alloc, void *ctx,
 		   u32 buffers);
 void agx_pool_restart(struct agx_device *adev, struct agx_pool *p);
-int agx_pool_reserve(struct agx_pool *p, agx_client_alloc alloc, void *ctx, struct mutex *lock,
-		     u32 frame, u32 threads);
+int agx_pool_reserve(struct agx_device *adev, struct agx_pool *p, agx_client_alloc alloc, void *ctx,
+		     struct mutex *lock, u32 frame, u32 threads);
 u32 agx_pool_grown(const struct agx_pool *p, u64 *rows);
 bool agx_pool_unloaded(struct agx_device *adev, const struct agx_pool *p);
 u32 agx_pool_shrink(struct agx_pool *p);

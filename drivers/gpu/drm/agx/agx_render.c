@@ -460,7 +460,7 @@ void agx_rctx_reserve(struct agx_device *adev, struct agx_rctx *c, u32 frame)
 {
 	u32 backed, want, n;
 
-	agx_pool_reserve(&c->pool, c->alloc, c->alloc_ctx, &adev->render_lock, frame,
+	agx_pool_reserve(adev, &c->pool, c->alloc, c->alloc_ctx, &adev->render_lock, frame,
 			 READ_ONCE(agx_scratch_threads));
 	mutex_lock(&adev->render_lock);
 	backed = c->backed;

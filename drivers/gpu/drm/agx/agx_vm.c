@@ -258,7 +258,7 @@ int agx_vm_compute(struct agx_vm *vm, u32 frame)
 		agx_vm_flush(vm);
 		vm->pool_id = id;
 	}
-	ret = agx_pool_reserve(&vm->pool, agx_vm_alloc, vm, &adev->cdm_lock, frame,
+	ret = agx_pool_reserve(adev, &vm->pool, agx_vm_alloc, vm, &adev->cdm_lock, frame,
 			       max(READ_ONCE(agx_scratch_threads), AGX_CDM_THREADS));
 	agx_vm_trim_after(vm, msecs_to_jiffies(READ_ONCE(agx_shrink_ms)));
 	return ret;
