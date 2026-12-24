@@ -49,7 +49,7 @@ struct agx_vm {
 	struct agx_uat uat;
 	struct agx_space low;
 	struct agx_space high;
-	struct list_head allocs;
+	struct xarray allocs;
 	struct list_head maps;
 	struct agx_pool pool;
 	struct agx_rctx *rctx;

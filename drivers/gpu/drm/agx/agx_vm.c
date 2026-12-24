@@ -88,7 +88,14 @@ static int agx_vm_alloc_one(struct agx_vm *vm, u64 va, size_t size, u64 prot, vo
 		kfree(a);
 		return ret;
 	}
-	list_add(&a->node, &vm->allocs);
+	ret = xa_insert(&vm->allocs, va / AGX_UAT_PAGE, a, GFP_KERNEL);
+	if (ret) {
+		agx_space_unmap(&vm->low, va, a->size);
+		agx_vm_flush(vm);
+		agx_backing_free(vm->adev, a->backing);
+		kfree(a);
+		return ret;
+	}
 	vm->owned += a->size;
 	if (cpu)
 		*cpu = a->backing->cpu;
@@ -99,14 +106,17 @@ int agx_vm_unalloc(void *ctx, u64 va, size_t size)
 {
 	struct agx_vm *vm = ctx;
 	struct agx_alloc *a, *at;
+	unsigned long page;
 	LIST_HEAD(gone);
 
-	list_for_each_entry_safe(a, at, &vm->allocs, node) {
-		if (a->va < va || a->va + a->size > va + size)
+	xa_for_each_range(&vm->allocs, page, a, DIV_ROUND_UP(va, AGX_UAT_PAGE),
+			  (va + size - 1) / AGX_UAT_PAGE) {
+		if (a->va + a->size > va + size)
 			continue;
+		xa_erase(&vm->allocs, page);
 		agx_space_unmap(&vm->low, a->va, a->size);
 		vm->owned -= a->size;
-		list_move(&a->node, &gone);
+		list_add(&a->node, &gone);
 	}
 	if (list_empty(&gone))
 		return 0;
@@ -434,17 +444,19 @@ static int agx_vm_ttb(struct agx_vm *vm, bool on)
 
 static void agx_vm_free(struct agx_vm *vm)
 {
-	struct agx_alloc *a, *at;
+	struct agx_alloc *a;
+	unsigned long page;
 
 	if (vm->rctx)
 		agx_rctx_fini(vm->adev, vm->rctx);
 	if (vm->pool_id)
 		agx_cdm_pool_fini(vm->adev, &vm->pool);
 	agx_vm_maps_put(&vm->maps);
-	list_for_each_entry_safe(a, at, &vm->allocs, node) {
+	xa_for_each(&vm->allocs, page, a) {
 		agx_backing_free(vm->adev, a->backing);
 		kfree(a);
 	}
+	xa_destroy(&vm->allocs);
 	if (vm->rctx) {
 		agx_pool_id_put(vm->adev, vm->rctx->id);
 		kfree(vm->rctx);
@@ -477,7 +489,7 @@ struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kern
 		return ERR_PTR(-ENOMEM);
 	kref_init(&vm->ref);
 	mutex_init(&vm->lock);
-	INIT_LIST_HEAD(&vm->allocs);
+	xa_init(&vm->allocs);
 	INIT_LIST_HEAD(&vm->maps);
 	init_waitqueue_head(&vm->idle);
 	INIT_WORK(&vm->topup, agx_vm_topup);
