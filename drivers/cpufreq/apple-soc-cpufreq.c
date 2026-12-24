@@ -21,6 +21,7 @@
 #include <linux/of_address.h>
 #include <linux/pm_opp.h>
 #include <linux/slab.h>
+#include <linux/soc/apple/pmp.h>
 
 #define APPLE_DVFS_CMD				0x20
 #define APPLE_DVFS_CMD_BUSY			BIT(31)
@@ -60,6 +61,8 @@
 
 #define APPLE_DVFS_TRANSITION_TIMEOUT 400
 
+#define BUSY_PERCENT		60
+
 struct apple_soc_cpufreq_info {
 	bool has_ps2;
 	u64 max_pstate;
@@ -73,6 +76,7 @@ struct apple_cpu_priv {
 	struct device *cpu_dev;
 	void __iomem *reg_base;
 	const struct apple_soc_cpufreq_info *info;
+	bool busy;
 };
 
 static struct cpufreq_driver apple_soc_cpufreq_driver;
@@ -168,11 +172,20 @@ static unsigned int apple_soc_cpufreq_get_rate(unsigned int cpu)
 	return 0;
 }
 
+static void apple_soc_cpufreq_set_busy(struct apple_cpu_priv *priv, bool busy)
+{
+	if (busy == priv->busy)
+		return;
+	priv->busy = busy;
+	apple_pmp_cpu_busy(busy);
+}
+
 static int apple_soc_cpufreq_set_target(struct cpufreq_policy *policy,
 					unsigned int index)
 {
 	struct apple_cpu_priv *priv = policy->driver_data;
 	unsigned int pstate = policy->freq_table[index].driver_data;
+	unsigned int freq = policy->freq_table[index].frequency;
 	u64 reg;
 
 	/* Fallback for newer SoCs */
@@ -192,6 +205,8 @@ static int apple_soc_cpufreq_set_target(struct cpufreq_policy *policy,
 	reg |= APPLE_DVFS_CMD_SET;
 
 	writeq_relaxed(reg, priv->reg_base + APPLE_DVFS_CMD);
+
+	apple_soc_cpufreq_set_busy(priv, freq > policy->cpuinfo.max_freq / 100 * BUSY_PERCENT);
 
 	return 0;
 }
@@ -323,6 +338,7 @@ static void apple_soc_cpufreq_exit(struct cpufreq_policy *policy)
 {
 	struct apple_cpu_priv *priv = policy->driver_data;
 
+	apple_soc_cpufreq_set_busy(priv, false);
 	dev_pm_opp_free_cpufreq_table(priv->cpu_dev, &policy->freq_table);
 	dev_pm_opp_of_cpumask_remove_table(policy->cpus);
 	iounmap(priv->reg_base);
