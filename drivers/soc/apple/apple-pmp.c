@@ -3,6 +3,7 @@
 #include <linux/bitfield.h>
 #include <linux/dma-mapping.h>
 #include <linux/io.h>
+#include <linux/irq_work.h>
 #include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/module.h>
@@ -38,11 +39,19 @@
 
 #define PMP_EVENT_ENABLES	2
 #define PMP_EVENT_REQUEST	BIT(1)
+#define PMP_VOTE_DCS		GENMASK(3, 0)
+#define PMP_VOTE_SOC		GENMASK(7, 4)
 #define PMP_VOTE_TICK_MS	20
 #define PMP_VOTE_WINDOW		5
 #define PMP_VOTE_HOLD_MS	80
 
 #define PMP_FOURCC(a, b, c, d)	((u32)(a) << 24 | (u32)(b) << 16 | (u32)(c) << 8 | (u32)(d))
+
+enum pmp_voter {
+	PMP_VOTER_GPU,
+	PMP_VOTER_CPU,
+	PMP_NR_VOTERS,
+};
 
 enum pmp_opc {
 	PMP_GET_IOVA_TABLE = 0x10,
@@ -83,13 +92,18 @@ struct apple_pmp {
 	u64 window[PMP_VOTE_WINDOW];
 	unsigned int slot;
 	u32 saved_events[PMP_EVENT_ENABLES];
+	struct mutex vote_lock;
+	struct delayed_work cpu_work;
+	u64 cpu_until;
+	u32 votes[PMP_NR_VOTERS];
 	u32 vote;
-	bool busy, ticking, started;
+	bool busy, ticking, started, cpu_voting;
 };
 
-static struct apple_pmp *gpu_pmp;
+static struct apple_pmp *vote_pmp;
+static atomic_t cpu_clusters_busy;
 
-static int gpu_vote_set(const char *text, const struct kernel_param *kp)
+static int pmp_vote_param_set(const char *text, const struct kernel_param *kp)
 {
 	unsigned int v;
 	int ret = kstrtouint(text, 0, &v);
@@ -102,23 +116,33 @@ static int gpu_vote_set(const char *text, const struct kernel_param *kp)
 	return 0;
 }
 
-static const struct kernel_param_ops gpu_vote_ops = {
-	.set = gpu_vote_set,
+static const struct kernel_param_ops pmp_vote_ops = {
+	.set = pmp_vote_param_set,
 	.get = param_get_uint,
 };
 
 static unsigned int gpu_vote = 0x35;
-module_param_cb(gpu_vote, &gpu_vote_ops, &gpu_vote, 0644);
+module_param_cb(gpu_vote, &pmp_vote_ops, &gpu_vote, 0644);
 MODULE_PARM_DESC(gpu_vote, "memory/fabric vote while the GPU is busy: low nibble DCS 0..5, high nibble SoC 0..3 (0 = off, default 0x35)");
 
 static unsigned int gpu_vote_percent = 40;
 module_param(gpu_vote_percent, uint, 0644);
 MODULE_PARM_DESC(gpu_vote_percent, "GPU busy share of a 100 ms window that raises the vote (default 40)");
 
-static void pmp_vote_write(struct apple_pmp *pmp, u32 value)
+static unsigned int cpu_vote = 0x35;
+module_param_cb(cpu_vote, &pmp_vote_ops, &cpu_vote, 0644);
+MODULE_PARM_DESC(cpu_vote, "memory/fabric vote while a CPU cluster runs at high clocks (0 = off, default 0x35)");
+
+static void pmp_vote(struct apple_pmp *pmp, enum pmp_voter voter, u32 vote)
 {
+	u32 value = 0;
 	unsigned int i;
 
+	guard(mutex)(&pmp->vote_lock);
+	pmp->votes[voter] = vote;
+	for (i = 0; i < PMP_NR_VOTERS; i++)
+		value = max(value & PMP_VOTE_SOC, pmp->votes[i] & PMP_VOTE_SOC) |
+			max(value & PMP_VOTE_DCS, pmp->votes[i] & PMP_VOTE_DCS);
 	if (value == pmp->vote)
 		return;
 	if (!pmp->started) {
@@ -165,7 +189,7 @@ static void pmp_vote_work(struct work_struct *work)
 	if (hot)
 		pmp->hot_until = now + PMP_VOTE_HOLD_MS * NSEC_PER_MSEC;
 	want = (hot || now < pmp->hot_until) ? READ_ONCE(gpu_vote) : 0;
-	pmp_vote_write(pmp, want);
+	pmp_vote(pmp, PMP_VOTER_GPU, want);
 
 	spin_lock_irqsave(&pmp->busy_lock, flags);
 	if (want || pmp->busy || busy || sum)
@@ -177,7 +201,7 @@ static void pmp_vote_work(struct work_struct *work)
 
 void apple_pmp_gpu_busy(bool busy)
 {
-	struct apple_pmp *pmp = smp_load_acquire(&gpu_pmp);
+	struct apple_pmp *pmp = smp_load_acquire(&vote_pmp);
 	unsigned long flags;
 	u64 now;
 
@@ -199,6 +223,43 @@ void apple_pmp_gpu_busy(bool busy)
 	spin_unlock_irqrestore(&pmp->busy_lock, flags);
 }
 EXPORT_SYMBOL_GPL(apple_pmp_gpu_busy);
+
+static void pmp_cpu_work(struct work_struct *work)
+{
+	struct apple_pmp *pmp = container_of(to_delayed_work(work), struct apple_pmp, cpu_work);
+	u64 now = ktime_get_ns();
+
+	WRITE_ONCE(pmp->cpu_voting, false);
+	smp_mb();
+	if (atomic_read(&cpu_clusters_busy))
+		pmp->cpu_until = now + PMP_VOTE_HOLD_MS * NSEC_PER_MSEC;
+	if (now >= pmp->cpu_until) {
+		pmp_vote(pmp, PMP_VOTER_CPU, 0);
+		return;
+	}
+	WRITE_ONCE(pmp->cpu_voting, true);
+	pmp_vote(pmp, PMP_VOTER_CPU, READ_ONCE(cpu_vote));
+	mod_delayed_work(system_percpu_wq, &pmp->cpu_work, msecs_to_jiffies(PMP_VOTE_TICK_MS));
+}
+
+static void pmp_cpu_irq_work(struct irq_work *work)
+{
+	struct apple_pmp *pmp = smp_load_acquire(&vote_pmp);
+
+	if (pmp && !READ_ONCE(pmp->cpu_voting))
+		mod_delayed_work(system_percpu_wq, &pmp->cpu_work, 0);
+}
+
+static DEFINE_IRQ_WORK(cpu_irq_work, pmp_cpu_irq_work);
+
+void apple_pmp_cpu_busy(bool busy)
+{
+	if (!busy)
+		atomic_dec(&cpu_clusters_busy);
+	else if (atomic_inc_return(&cpu_clusters_busy) == 1)
+		irq_work_queue(&cpu_irq_work);
+}
+EXPORT_SYMBOL_GPL(apple_pmp_cpu_busy);
 
 static const char *const pmp_monitors[] = {
 	"dcs-monitor", "disp-monitor", "dispext0-monitor", "dispext1-monitor",
@@ -495,6 +556,10 @@ static int apple_pmp_probe(struct platform_device *pdev)
 	}
 	spin_lock_init(&pmp->busy_lock);
 	INIT_DELAYED_WORK(&pmp->vote_work, pmp_vote_work);
+	INIT_DELAYED_WORK(&pmp->cpu_work, pmp_cpu_work);
+	ret = devm_mutex_init(dev, &pmp->vote_lock);
+	if (ret)
+		return ret;
 
 	if (of_property_read_u32(np, "apple,board-id", &v))
 		return dev_err_probe(dev, -EINVAL, "no board ID\n");
@@ -524,9 +589,11 @@ static int apple_pmp_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot start the PMP endpoint\n");
 
-	if (pmp->perf_vote)
-		smp_store_release(&gpu_pmp, pmp);
-	dev_info(dev, "PMP running%s\n", pmp->perf_vote ? ", GPU memory/fabric vote enabled" : "");
+	if (pmp->perf_vote) {
+		smp_store_release(&vote_pmp, pmp);
+		queue_delayed_work(system_percpu_wq, &pmp->cpu_work, 0);
+	}
+	dev_info(dev, "PMP running%s\n", pmp->perf_vote ? ", memory/fabric votes enabled" : "");
 	return 0;
 }
 

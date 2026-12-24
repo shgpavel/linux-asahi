@@ -4,10 +4,15 @@
 
 #include <linux/types.h>
 
-#if IS_ENABLED(CONFIG_APPLE_PMP_C)
+#if IS_REACHABLE(CONFIG_APPLE_PMP_C)
 void apple_pmp_gpu_busy(bool busy);
+void apple_pmp_cpu_busy(bool busy);
 #else
 static inline void apple_pmp_gpu_busy(bool busy)
+{
+}
+
+static inline void apple_pmp_cpu_busy(bool busy)
 {
 }
 #endif
