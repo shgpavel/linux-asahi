@@ -82,6 +82,7 @@ struct agx_queue {
 	struct drm_sched_entity entity;
 	struct mutex submit_lock;
 	struct dma_fence *last[2];
+	struct dma_fence *timed;
 	struct agx_usage *usage;
 	u64 done_ns;
 	u64 fence_context;

@@ -960,6 +960,19 @@ static bool agx_lease_get(struct agx_device *adev, struct agx_queue *q)
 	return true;
 }
 
+static struct dma_fence *agx_timed_job(struct agx_job *job)
+{
+	struct agx_queue *q = job->q;
+
+	if (!q->timed || (job->render && job->barrier[1] == DRM_ASAHI_BARRIER_NONE))
+		return NULL;
+	if (!dma_fence_is_signaled(q->timed))
+		return dma_fence_get(q->timed);
+	dma_fence_put(q->timed);
+	q->timed = NULL;
+	return NULL;
+}
+
 static struct dma_fence *agx_prepare_job(struct drm_sched_job *sj, struct drm_sched_entity *e)
 {
 	struct agx_job *job = container_of(sj, struct agx_job, base);
@@ -972,6 +985,9 @@ static struct dma_fence *agx_prepare_job(struct drm_sched_job *sj, struct drm_sc
 	if (job->leased || sj->s_fence->finished.error || agx_queue_lost(q) ||
 	    READ_ONCE(adev->wedged) || READ_ONCE(adev->crashed))
 		return NULL;
+	wait = agx_timed_job(job);
+	if (wait)
+		return wait;
 	for (;;) {
 		spin_lock(&adev->flight_lock);
 		if (agx_lease_get(adev, q)) {
@@ -1077,6 +1093,10 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 		dma_fence_signal(job->done);
 		return dma_fence_get(job->done);
 	}
+	if (!job->render && (job->ts[0] || job->ts[1])) {
+		dma_fence_put(q->timed);
+		q->timed = dma_fence_get(job->done);
+	}
 	job->published = jiffies;
 	job->published_ns = agx_now_ns();
 	spin_lock(&adev->flight_lock);
@@ -1157,6 +1177,7 @@ static void agx_queue_free(struct kref *ref)
 
 	agx_vm_put(q->vm);
 	agx_usage_put(q->usage);
+	dma_fence_put(q->timed);
 	kfree(q->rlanes);
 	kfree(q);
 }
