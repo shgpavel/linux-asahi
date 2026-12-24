@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/device.h>
+#include <linux/iopoll.h>
 #include <linux/math64.h>
 #include <linux/string.h>
 
@@ -99,6 +100,16 @@ bool agx_pool_unloaded(struct agx_device *adev, const struct agx_pool *p)
 		dev_dbg(adev->dev, "pool %u: idle, but still loaded after %u works\n", p->id,
 			p->submitted);
 	return unloaded;
+}
+
+void agx_pool_drain(struct agx_device *adev, const struct agx_pool *p)
+{
+	bool unloaded;
+
+	if (read_poll_timeout(agx_pool_unloaded, unloaded, unloaded || READ_ONCE(adev->wedged), 5,
+			      20000, false, adev, p))
+		dev_warn(adev->dev, "pool %u: still loaded after its last of %u works\n", p->id,
+			 p->submitted);
 }
 
 u32 agx_pool_shrink(struct agx_pool *p)

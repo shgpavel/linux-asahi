@@ -544,6 +544,10 @@ static void agx_vm_release(struct kref *ref)
 	struct agx_vm *vm = container_of(ref, struct agx_vm, ref);
 
 	cancel_delayed_work_sync(&vm->trim);
+	if (vm->rctx)
+		agx_pool_drain(vm->adev, &vm->rctx->pool);
+	if (vm->pool_id)
+		agx_pool_drain(vm->adev, &vm->pool);
 	if (vm->slot)
 		agx_vm_ttb(vm, false);
 	agx_vm_free(vm);
