@@ -1182,7 +1182,7 @@ static signed long drm_syncobj_array_wait_timeout(struct drm_syncobj **syncobjs,
 			goto done_waiting;
 		}
 
-		timeout = schedule_timeout(timeout);
+		timeout = io_schedule_timeout(timeout);
 	} while (1);
 
 done_waiting:
