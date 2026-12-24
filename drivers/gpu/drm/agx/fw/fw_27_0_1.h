@@ -256,7 +256,9 @@ struct fw27_region_c {
 		AT(0x05a, __le16 unk_5a);
 		AT(0x05c, __le16 unk_5c);
 		AT(0x060, __le32 unk_60[4]);
-		AT(0x07c, __le32 unk_7c);
+		AT(0x07c, __le32 watch_submits);
+		AT(0x080, __le32 submits_running);
+		AT(0x084, __le32 submits);
 		AT(0x088, __le32 max_power);
 		AT(0x08c, __le32 unk_8c);
 		AT(0x090, __le32 unk_90);
@@ -1072,6 +1074,8 @@ int fw27_windows(const struct agx_board *board, u64 base, struct agx_window *out
 void fw27_handoff(void *page);
 bool fw27_handoff_ready(const void *page, u64 *receipt);
 bool fw27_init_acked(const void *status_a);
+void fw27_submit_begin(void *region_c);
+void fw27_submit_end(void *region_c);
 void fw27_status_clear(void *status_a);
 u32 fw27_flist_cursor(const void *flist);
 u32 fw27_queue_read(const void *pointers);

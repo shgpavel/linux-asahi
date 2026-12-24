@@ -327,7 +327,7 @@ static void fw27_region_c(struct fw27_region_c *c, const struct agx_board *board
 	c->unk_58 = cpu_to_le16(U16_MAX);
 	c->unk_5a = cpu_to_le16(40);
 	c->unk_5c = cpu_to_le16(U16_MAX);
-	c->unk_7c = cpu_to_le32(1);
+	c->watch_submits = cpu_to_le32(1);
 	c->max_power = cpu_to_le32(board->max_power_mw);
 	c->unk_60[0] = cpu_to_le32(0x10000);
 	c->unk_60[1] = cpu_to_le32(0x10000);
@@ -388,6 +388,26 @@ int fw27_graph(const struct agx_board *board, const struct agx_graph_va *va, u32
 	memset(control, 0, FW27_CTRL_ENTRIES * sizeof(*control));
 	control->opcode = cpu_to_le32(FW27_CTRL_INIT);
 	return 0;
+}
+
+static void fw27_count(__le32 *counter, int n)
+{
+	WRITE_ONCE(*counter, cpu_to_le32(le32_to_cpu(READ_ONCE(*counter)) + n));
+}
+
+void fw27_submit_begin(void *region_c)
+{
+	struct fw27_region_c *c = region_c;
+
+	fw27_count(&c->submits_running, 1);
+	fw27_count(&c->submits, 1);
+}
+
+void fw27_submit_end(void *region_c)
+{
+	struct fw27_region_c *c = region_c;
+
+	fw27_count(&c->submits_running, -1);
 }
 
 void fw27_map_notify(void *status_b, u64 state, u64 ring)

@@ -218,6 +218,8 @@ struct agx_fw_ops {
 	bool (*handoff_ready)(const void *page, u64 *receipt);
 	bool (*init_acked)(const void *status_a);
 	void (*status_clear)(void *status_a);
+	void (*submit_begin)(void *region_c);
+	void (*submit_end)(void *region_c);
 	u32 (*flist_cursor)(const void *flist);
 	u32 (*queue_read)(const void *pointers);
 	u32 (*queue_done)(const void *pointers);

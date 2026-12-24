@@ -1829,11 +1829,18 @@ out_args:
 int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
 		     const void *syncs, u32 in, u32 out)
 {
+	struct agx_device *adev = q->adev;
 	int ret;
 
+	spin_lock(&adev->submit_lock);
+	adev->fw->ops->submit_begin(adev->region_c);
+	spin_unlock(&adev->submit_lock);
 	atomic_inc(&q->vm->busy);
 	ret = agx_submit(q, file, cmds, size, syncs, in, out);
 	agx_vm_release_busy(q->vm);
+	spin_lock(&adev->submit_lock);
+	adev->fw->ops->submit_end(adev->region_c);
+	spin_unlock(&adev->submit_lock);
 	return ret;
 }
 
@@ -1842,6 +1849,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	unsigned int i;
 
 	spin_lock_init(&adev->flight_lock);
+	spin_lock_init(&adev->submit_lock);
 	INIT_LIST_HEAD(&adev->flight);
 	INIT_DELAYED_WORK(&adev->done_work, agx_done_work);
 	adev->submit_wq = alloc_ordered_workqueue("agx-submit", 0);

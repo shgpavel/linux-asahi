@@ -106,6 +106,8 @@ struct agx_device {
 	u64 arena[AGX_NR_ARENAS];
 	void *status_a;
 	void *status_b;
+	void *region_c;
+	spinlock_t submit_lock;
 	void *control_ring;
 	void *work_ring[AGX_NR_WORK_CHANNELS];
 	void *flist;
