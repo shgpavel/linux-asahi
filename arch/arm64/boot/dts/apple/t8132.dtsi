@@ -438,6 +438,12 @@
 			#performance-domain-cells = <0>;
 		};
 
+		mcc: cache-controller@220000000 {
+			compatible = "apple,t8132-mcc";
+			reg = <0x2 0x20000000 0x0 0x200000>,
+				<0x2 0x22000000 0x0 0x200000>;
+		};
+
 		disp0_dart: iommu@30a300000 {
 			compatible = "apple,t8132-dart", "apple,t8110-dart";
 			reg = <0x3 0x0a300000 0x0 0xc000>;
