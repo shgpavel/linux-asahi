@@ -25,6 +25,18 @@ config APPLE_MAILBOX
 
 	  Say Y here if you have an Apple SoC.
 
+config APPLE_MCC
+	tristate "Apple SoC memory cache controller"
+	depends on ARCH_APPLE || COMPILE_TEST
+	default ARCH_APPLE
+	help
+	  The memory controllers of Apple SoCs contain a system level cache
+	  that is shared by the CPUs, the GPU and all other DMA masters. On
+	  the M4 it is still powered down when the kernel starts. This driver
+	  turns it on.
+
+	  Say 'y' here if you have an Apple M4.
+
 config APPLE_PMGR_MISC
 	tristate "Apple SoC PMGR miscellaneous support"
 	depends on PM
