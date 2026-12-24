@@ -51,7 +51,7 @@ struct agx_quarantined {
 
 static unsigned int job_timeout_ms = 10000;
 module_param(job_timeout_ms, uint, 0644);
-MODULE_PARM_DESC(job_timeout_ms, "job timeout in ms for queues created afterwards (default 10000)");
+MODULE_PARM_DESC(job_timeout_ms, "a job counts as hung when no job of its kind, render or compute, finished for this many ms (default 10000), or after six times as long; for queues created afterwards");
 
 bool agx_dump_on_timeout;
 module_param_named(dump_on_timeout, agx_dump_on_timeout, bool, 0644);
@@ -62,6 +62,7 @@ module_param(queue_depth, uint, 0644);
 MODULE_PARM_DESC(queue_depth, "jobs in flight per queue for queues created afterwards (8 default, at most 8)");
 
 #define AGX_FLIGHT_MAX	120
+#define AGX_TIMEOUT_MAX	6
 
 static bool hang_recovery = true;
 module_param(hang_recovery, bool, 0644);
@@ -226,6 +227,7 @@ static void agx_job_finish(struct agx_job *job, int error)
 
 	if (!list_empty(&job->flight)) {
 		if (!error) {
+			WRITE_ONCE(job->q->adev->finished_at[job->render], jiffies);
 			agx_job_account(job);
 			agx_job_times(job);
 		}
@@ -1087,6 +1089,14 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 	return dma_fence_get(job->done);
 }
 
+static bool agx_job_waits(const struct agx_job *job)
+{
+	unsigned long timeout = job->q->sched.timeout;
+
+	return time_before(jiffies, READ_ONCE(job->q->adev->finished_at[job->render]) + timeout) &&
+	       time_before(jiffies, job->published + AGX_TIMEOUT_MAX * timeout);
+}
+
 static enum drm_gpu_sched_stat agx_timedout_job(struct drm_sched_job *sj)
 {
 	struct agx_job *job = container_of(sj, struct agx_job, base);
@@ -1102,7 +1112,7 @@ static enum drm_gpu_sched_stat agx_timedout_job(struct drm_sched_job *sj)
 		pending = false;
 	}
 	spin_unlock(&adev->flight_lock);
-	if (!pending)
+	if (!pending || agx_job_waits(job))
 		return DRM_GPU_SCHED_STAT_NO_HANG;
 
 	if (job->render) {
