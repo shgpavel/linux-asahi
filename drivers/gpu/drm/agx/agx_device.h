@@ -190,6 +190,7 @@ struct agx_device {
 	struct list_head parked;
 	struct list_head users;
 	spinlock_t users_lock;
+	atomic64_t room_taken;
 	unsigned int nr_leased;
 	unsigned long lease_poor;
 	struct list_head queues;

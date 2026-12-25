@@ -12,6 +12,7 @@
 #include <linux/jiffies.h>
 #include <linux/printk.h>
 #include <linux/sprintf.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/soc/apple/pmp.h>
 #include <linux/soc/apple/rtkit.h>
@@ -67,6 +68,7 @@ MODULE_PARM_DESC(queue_depth, "jobs in flight per queue for queues created after
 #define AGX_EVENTS_FAIR	15
 #define AGX_POOR_MS	100
 #define AGX_QUEUE_PENDING	1024
+#define AGX_QUEUE_ROOM	SZ_2M
 #define AGX_TIMEOUT_MAX	6
 #define AGX_STRIKES_MAX	3
 #define AGX_STRIKES_AGE	(600 * HZ)
@@ -1897,8 +1899,8 @@ static const struct drm_sched_backend_ops agx_sched_ops = {
 
 static void agx_queue_release_work(struct work_struct *work);
 
-struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm,
-				   struct agx_usage *usage)
+static struct agx_queue *agx_queue_new(struct agx_device *adev, struct agx_vm *vm,
+				       struct agx_usage *usage)
 {
 	struct drm_sched_init_args args = {
 		.ops = &agx_sched_ops,
@@ -1989,6 +1991,18 @@ err:
 	agx_usage_put(usage);
 	kfree(q);
 	return ERR_PTR(ret);
+}
+
+struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm,
+				   struct agx_usage *usage)
+{
+	struct agx_queue *q;
+
+	if (!agx_room_take(usage, AGX_QUEUE_ROOM))
+		return ERR_PTR(-ENOMEM);
+	q = agx_queue_new(adev, vm, usage);
+	agx_room_give(usage, AGX_QUEUE_ROOM);
+	return q;
 }
 
 static bool agx_queue_leave(struct agx_device *adev, struct agx_queue *q)
@@ -2212,7 +2226,11 @@ static int agx_queue_render(struct agx_queue *q, u64 scratch, bool exclusive, u3
 		uuid = adev->next_uuid;
 		adev->next_uuid += 2;
 		mutex_unlock(&adev->arena_lock);
-		ret = agx_rlanes_init(adev, l, c, window, 0, uuid, uuid + 1);
+		ret = -ENOMEM;
+		if (agx_room_take(q->usage, AGX_QUEUE_ROOM)) {
+			ret = agx_rlanes_init(adev, l, c, window, 0, uuid, uuid + 1);
+			agx_room_give(q->usage, AGX_QUEUE_ROOM);
+		}
 		if (ret) {
 			kfree(l);
 			goto out;

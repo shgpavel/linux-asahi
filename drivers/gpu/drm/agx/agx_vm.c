@@ -77,11 +77,16 @@ static struct agx_backing *agx_vm_backing(struct agx_vm *vm, size_t size)
 {
 	struct agx_backing *b;
 
-	if (agx_charge(vm->usage, AGX_RES_MEMORY, size))
+	if (!agx_room_take(vm->usage, size))
 		return NULL;
+	if (agx_charge(vm->usage, AGX_RES_MEMORY, size)) {
+		agx_room_give(vm->usage, size);
+		return NULL;
+	}
 	b = agx_backing_alloc(vm->adev, size);
 	if (!b)
 		agx_uncharge(vm->usage, AGX_RES_MEMORY, size);
+	agx_room_give(vm->usage, size);
 	return b;
 }
 

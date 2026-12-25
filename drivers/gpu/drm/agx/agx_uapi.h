@@ -189,7 +189,7 @@ void agx_uapi_kick(struct agx_device *adev);
 struct agx_vm *agx_vm_create(struct agx_device *adev, struct agx_usage *usage, u64 kernel_start,
 			     u64 kernel_end);
 void agx_vm_put(struct agx_vm *vm);
-struct sg_table *agx_gem_pages(struct drm_gem_object *obj, const struct agx_usage *u);
+struct sg_table *agx_gem_pages(struct drm_gem_object *obj, struct agx_usage *u);
 void agx_vm_memory(struct agx_vm *vm, u64 *owned, u64 *mapped);
 void agx_vm_close(struct agx_vm *vm, struct drm_gem_object *obj);
 int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle, u64 offset,
@@ -209,7 +209,8 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm,
 				   struct agx_usage *usage);
 struct agx_usage *agx_usage_new(struct agx_device *adev);
 void agx_usage_put(struct agx_usage *u);
-bool agx_room(const struct agx_usage *u, u64 n);
+bool agx_room_take(struct agx_usage *u, u64 n);
+void agx_room_give(struct agx_usage *u, u64 n);
 int agx_charge(struct agx_usage *u, enum agx_res r, u64 n);
 void agx_uncharge(struct agx_usage *u, enum agx_res r, u64 n);
 void agx_queue_put(struct agx_queue *q);

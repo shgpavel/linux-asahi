@@ -64,19 +64,30 @@ static void agx_uncharge_one(struct agx_usage *u, enum agx_res r, u64 n)
 		atomic64_sub(n, &u->user->used[r]);
 }
 
-bool agx_room(const struct agx_usage *u, u64 n)
+bool agx_room_take(struct agx_usage *u, u64 n)
 {
 	u64 keep = ((u64)totalram_pages() << PAGE_SHIFT) / AGX_KEEP_FREE;
+	atomic64_t *taken;
 
-	return !u || !u->user || ((u64)si_mem_available() << PAGE_SHIFT) >= n + keep;
+	if (!n || !u || !u->user)
+		return true;
+	taken = &u->user->adev->room_taken;
+	if (atomic64_add_return(n, taken) + keep <= (u64)si_mem_available() << PAGE_SHIFT)
+		return true;
+	atomic64_sub(n, taken);
+	return false;
+}
+
+void agx_room_give(struct agx_usage *u, u64 n)
+{
+	if (u && u->user)
+		atomic64_sub(n, &u->user->adev->room_taken);
 }
 
 int agx_charge(struct agx_usage *u, enum agx_res r, u64 n)
 {
 	int ret;
 
-	if (r == AGX_RES_MEMORY && n >= PAGE_SIZE && !agx_room(u, n))
-		return -ENOMEM;
 	ret = agx_charge_one(u, r, n);
 	if (ret || r != AGX_RES_MEMORY)
 		return ret;

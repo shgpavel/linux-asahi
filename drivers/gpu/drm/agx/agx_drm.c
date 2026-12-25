@@ -483,10 +483,14 @@ static void agx_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	}
 }
 
+static struct agx_usage *agx_gem_usage(struct drm_gem_object *obj)
+{
+	return container_of(to_drm_gem_shmem_obj(obj), struct agx_gem, shmem)->usage;
+}
+
 static void agx_gem_free(struct drm_gem_object *obj)
 {
-	struct agx_usage *usage = container_of(to_drm_gem_shmem_obj(obj), struct agx_gem,
-					       shmem)->usage;
+	struct agx_usage *usage = agx_gem_usage(obj);
 	u64 size = obj->size;
 
 	drm_gem_shmem_object_free(obj);
@@ -496,25 +500,60 @@ static void agx_gem_free(struct drm_gem_object *obj)
 	agx_usage_put(usage);
 }
 
-static bool agx_gem_room(struct drm_gem_object *obj, const struct agx_usage *u)
+static u64 agx_gem_missing(struct drm_gem_object *obj)
 {
-	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
-
-	return drm_gem_is_imported(obj) || READ_ONCE(shmem->pages) || agx_room(u, obj->size);
+	return drm_gem_is_imported(obj) || READ_ONCE(to_drm_gem_shmem_obj(obj)->pages) ? 0 : obj->size;
 }
 
-struct sg_table *agx_gem_pages(struct drm_gem_object *obj, const struct agx_usage *u)
+struct sg_table *agx_gem_pages(struct drm_gem_object *obj, struct agx_usage *u)
 {
-	if (!agx_gem_room(obj, u))
+	u64 n = agx_gem_missing(obj);
+	struct sg_table *sgt;
+
+	if (!agx_room_take(u, n))
 		return ERR_PTR(-ENOMEM);
-	return drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(obj));
+	sgt = drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(obj));
+	agx_room_give(u, n);
+	return sgt;
+}
+
+static int agx_gem_pin(struct drm_gem_object *obj)
+{
+	struct agx_usage *u = agx_gem_usage(obj);
+	u64 n = agx_gem_missing(obj);
+	int ret;
+
+	if (!agx_room_take(u, n))
+		return -ENOMEM;
+	ret = drm_gem_shmem_object_pin(obj);
+	agx_room_give(u, n);
+	return ret;
+}
+
+static int agx_gem_vmap(struct drm_gem_object *obj, struct iosys_map *map)
+{
+	struct agx_usage *u = agx_gem_usage(obj);
+	u64 n = agx_gem_missing(obj);
+	int ret;
+
+	if (!agx_room_take(u, n))
+		return -ENOMEM;
+	ret = drm_gem_shmem_object_vmap(obj, map);
+	agx_room_give(u, n);
+	return ret;
 }
 
 static int agx_gem_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 {
-	if (!agx_gem_room(obj, container_of(to_drm_gem_shmem_obj(obj), struct agx_gem, shmem)->usage))
+	struct agx_usage *u = agx_gem_usage(obj);
+	u64 n = agx_gem_missing(obj);
+	int ret;
+
+	if (!agx_room_take(u, n))
 		return -ENOMEM;
-	return drm_gem_shmem_object_mmap(obj, vma);
+	ret = drm_gem_shmem_object_mmap(obj, vma);
+	agx_room_give(u, n);
+	return ret;
 }
 
 static const struct drm_gem_object_funcs agx_gem_funcs = {
@@ -522,10 +561,10 @@ static const struct drm_gem_object_funcs agx_gem_funcs = {
 	.close = agx_gem_close,
 	.status = agx_gem_status,
 	.print_info = drm_gem_shmem_object_print_info,
-	.pin = drm_gem_shmem_object_pin,
+	.pin = agx_gem_pin,
 	.unpin = drm_gem_shmem_object_unpin,
 	.get_sg_table = drm_gem_shmem_object_get_sg_table,
-	.vmap = drm_gem_shmem_object_vmap,
+	.vmap = agx_gem_vmap,
 	.vunmap = drm_gem_shmem_object_vunmap,
 	.mmap = agx_gem_mmap,
 	.vm_ops = &drm_gem_shmem_vm_ops,
@@ -551,7 +590,7 @@ const struct drm_driver agx_drm_driver = {
 	.num_ioctls = ARRAY_SIZE(agx_ioctls),
 	.fops = &agx_fops,
 	.gem_create_object = agx_gem_create_object,
-	DRM_GEM_SHMEM_DRIVER_OPS,
+	.gem_prime_import = drm_gem_shmem_prime_import_no_map,
 	.name = "asahi",
 	.desc = "Apple AGX (T8132)",
 	.major = 0,
