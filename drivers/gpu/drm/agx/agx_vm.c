@@ -679,7 +679,6 @@ static int agx_vm_map_single(struct agx_vm *vm, struct sg_table *sgt, u64 offset
 static int agx_vm_map(struct agx_vm *vm, struct drm_gem_object *obj, u64 offset, u64 range,
 		      u64 addr, u64 prot, bool single)
 {
-	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
 	struct sg_dma_page_iter it;
 	struct agx_mapping *m;
 	struct sg_table *sgt;
@@ -687,7 +686,7 @@ static int agx_vm_map(struct agx_vm *vm, struct drm_gem_object *obj, u64 offset,
 	u64 mapped = 0;
 	int ret = 0;
 
-	sgt = drm_gem_shmem_get_pages_sgt(shmem);
+	sgt = agx_gem_pages(obj, vm->usage);
 	if (IS_ERR(sgt))
 		return PTR_ERR(sgt);
 	m = agx_mapping_new(vm);

@@ -16,6 +16,7 @@
 #define AGX_QUEUES_PER_USER	768
 #define AGX_STAMPS_PER_FILE	SZ_8M
 #define AGX_STAMPS_PER_USER	(48ULL * SZ_1M)
+#define AGX_KEEP_FREE		16
 
 static u64 agx_limit(enum agx_res r, bool user)
 {
@@ -63,10 +64,20 @@ static void agx_uncharge_one(struct agx_usage *u, enum agx_res r, u64 n)
 		atomic64_sub(n, &u->user->used[r]);
 }
 
+bool agx_room(const struct agx_usage *u, u64 n)
+{
+	u64 keep = ((u64)totalram_pages() << PAGE_SHIFT) / AGX_KEEP_FREE;
+
+	return !u || !u->user || ((u64)si_mem_available() << PAGE_SHIFT) >= n + keep;
+}
+
 int agx_charge(struct agx_usage *u, enum agx_res r, u64 n)
 {
-	int ret = agx_charge_one(u, r, n);
+	int ret;
 
+	if (r == AGX_RES_MEMORY && n >= PAGE_SIZE && !agx_room(u, n))
+		return -ENOMEM;
+	ret = agx_charge_one(u, r, n);
 	if (ret || r != AGX_RES_MEMORY)
 		return ret;
 	ret = agx_charge_one(u, AGX_RES_TOTAL, n);

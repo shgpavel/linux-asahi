@@ -38,7 +38,7 @@ int agx_ts_bind(struct agx_device *adev, struct agx_usage *usage, struct drm_fil
 		ret = -EINVAL;
 		goto put;
 	}
-	sgt = drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(obj));
+	sgt = agx_gem_pages(obj, usage);
 	if (IS_ERR(sgt)) {
 		ret = PTR_ERR(sgt);
 		goto put;

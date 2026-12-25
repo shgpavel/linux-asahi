@@ -496,6 +496,27 @@ static void agx_gem_free(struct drm_gem_object *obj)
 	agx_usage_put(usage);
 }
 
+static bool agx_gem_room(struct drm_gem_object *obj, const struct agx_usage *u)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+
+	return drm_gem_is_imported(obj) || READ_ONCE(shmem->pages) || agx_room(u, obj->size);
+}
+
+struct sg_table *agx_gem_pages(struct drm_gem_object *obj, const struct agx_usage *u)
+{
+	if (!agx_gem_room(obj, u))
+		return ERR_PTR(-ENOMEM);
+	return drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(obj));
+}
+
+static int agx_gem_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
+{
+	if (!agx_gem_room(obj, container_of(to_drm_gem_shmem_obj(obj), struct agx_gem, shmem)->usage))
+		return -ENOMEM;
+	return drm_gem_shmem_object_mmap(obj, vma);
+}
+
 static const struct drm_gem_object_funcs agx_gem_funcs = {
 	.free = agx_gem_free,
 	.close = agx_gem_close,
@@ -506,7 +527,7 @@ static const struct drm_gem_object_funcs agx_gem_funcs = {
 	.get_sg_table = drm_gem_shmem_object_get_sg_table,
 	.vmap = drm_gem_shmem_object_vmap,
 	.vunmap = drm_gem_shmem_object_vunmap,
-	.mmap = drm_gem_shmem_object_mmap,
+	.mmap = agx_gem_mmap,
 	.vm_ops = &drm_gem_shmem_vm_ops,
 };
 
