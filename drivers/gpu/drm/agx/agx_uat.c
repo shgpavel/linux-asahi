@@ -161,7 +161,8 @@ static int agx_uat_walk(struct agx_space *s, u64 va, unsigned int last, bool all
 			next = agx_uat_new_table(s->uat, &pa);
 			if (!next)
 				return -ENOMEM;
-			table[idx] = pa | AGX_PTE_VALID;
+			dma_wmb();
+			WRITE_ONCE(table[idx], pa | AGX_PTE_VALID);
 		} else {
 			if ((entry & AGX_PTE_VALID) != AGX_PTE_VALID)
 				return -EINVAL;
@@ -223,6 +224,7 @@ static int agx_space_map_locked(struct agx_space *s, u64 va, u64 pa, u64 size, u
 	    (pa + size - 1) & ~AGX_UAT_OAS || prot & (AGX_PTE_ADDR | AGX_PTE_VALID | AGX_PTE_NG))
 		return -EINVAL;
 
+	dma_wmb();
 	for (off = 0; off < size; off += AGX_UAT_PAGE) {
 		u64 *pte;
 
@@ -231,7 +233,7 @@ static int agx_space_map_locked(struct agx_space *s, u64 va, u64 pa, u64 size, u
 			return ret;
 		if (*pte)
 			return -EEXIST;
-		*pte = (pa + off) | prot | s->uat->leaf | AGX_PTE_VALID;
+		WRITE_ONCE(*pte, (pa + off) | prot | s->uat->leaf | AGX_PTE_VALID);
 	}
 	return 0;
 }
@@ -305,6 +307,7 @@ static int agx_space_fill_locked(struct agx_space *s, u64 va, u64 pa, u64 size, 
 			ret = -EEXIST;
 		if (ret)
 			break;
+		dma_wmb();
 		memset64(pte, value, n);
 	}
 	if (ret && va > start)

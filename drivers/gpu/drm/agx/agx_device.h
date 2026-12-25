@@ -147,6 +147,7 @@ struct agx_device {
 	u64 boot_queue;
 	atomic_t messages;
 	struct mutex arena_lock;
+	__le64 *ttbs;
 	struct mutex cdm_lock;
 	struct mutex render_lock;
 	struct mutex control_lock;

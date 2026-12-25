@@ -483,7 +483,6 @@ static int agx_build_boot_queue(struct agx_device *adev)
 static int agx_build_context0(struct agx_device *adev, u64 slot_pa, u64 shared_pa)
 {
 	struct resource *r = &adev->region[AGX_REGION_TTBS];
-	__le64 *ttbs;
 	int i, ret;
 
 	ret = agx_space_new(&adev->ctx_uat, &adev->ctx_low, 0, AGX_UAT_TOP_LEVEL) ?:
@@ -503,12 +502,11 @@ static int agx_build_context0(struct agx_device *adev, u64 slot_pa, u64 shared_p
 	if (ret)
 		return ret;
 
-	ttbs = memremap(r->start, resource_size(r), MEMREMAP_WC);
-	if (!ttbs)
-		return -ENOMEM;
-	ttbs[0] = cpu_to_le64(adev->ctx_low.top_pa | 1);
-	ttbs[1] = cpu_to_le64(adev->ctx_high.top_pa | 1);
-	memunmap(ttbs);
+	adev->ttbs = devm_memremap(adev->dev, r->start, resource_size(r), MEMREMAP_WC);
+	if (IS_ERR(adev->ttbs))
+		return PTR_ERR(adev->ttbs);
+	adev->ttbs[0] = cpu_to_le64(adev->ctx_low.top_pa | 1);
+	adev->ttbs[1] = cpu_to_le64(adev->ctx_high.top_pa | 1);
 	return 0;
 }
 

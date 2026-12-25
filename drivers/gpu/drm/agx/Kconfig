@@ -8,6 +8,7 @@ config DRM_AGX
 	depends on APPLE_PMP_C || !APPLE_PMP_C
 	select DRM_GEM_SHMEM_HELPER
 	select DRM_SCHED
+	select INTERVAL_TREE
 	help
 	  C driver for the GPU of the Apple M4 (T8132, G16G) with the GPU
 	  firmware of macOS 27.0.1.

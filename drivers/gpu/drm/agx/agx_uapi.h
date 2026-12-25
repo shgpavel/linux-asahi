@@ -71,6 +71,7 @@ struct agx_vm {
 	struct agx_space high;
 	struct xarray allocs;
 	struct list_head maps;
+	struct rb_root_cached tree;
 	struct agx_pool pool;
 	struct agx_rctx *rctx;
 	u32 pool_id;
