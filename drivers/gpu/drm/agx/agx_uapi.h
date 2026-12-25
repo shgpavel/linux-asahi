@@ -50,6 +50,8 @@ struct agx_user {
 	struct list_head node;
 	struct agx_device *adev;
 	kuid_t uid;
+	u32 trial_gen;
+	unsigned long trial_spent;
 	unsigned int files;
 	unsigned int nr_events;
 	unsigned int nr_leased;
@@ -69,6 +71,7 @@ struct agx_usage {
 	unsigned long strike_at;
 	bool banned;
 	bool closed;
+	bool gone;
 	u32 trial_gen;
 };
 
@@ -169,6 +172,7 @@ struct agx_job {
 	bool parked;
 	bool victim;
 	bool suspect;
+	bool tried;
 	u8 late;
 	int error;
 };

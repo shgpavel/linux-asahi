@@ -205,6 +205,7 @@ struct agx_device {
 	u32 trial_gen;
 	unsigned long trial_end;
 	unsigned long trial_window;
+	unsigned long trial_start;
 	unsigned int trial_stuck;
 	unsigned int trial_users;
 	struct agx_usage *trial_only;

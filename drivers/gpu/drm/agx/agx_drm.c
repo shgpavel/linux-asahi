@@ -381,6 +381,7 @@ static void agx_drm_postclose(struct drm_device *drm, struct drm_file *file)
 
 	xa_for_each(&f->queues, id, q)
 		left = agx_queue_drain(q, left);
+	WRITE_ONCE(f->usage->gone, true);
 	xa_for_each(&f->queues, id, q)
 		agx_queue_kill(q);
 	xa_for_each(&f->queues, id, q)
