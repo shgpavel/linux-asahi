@@ -1764,13 +1764,11 @@ static bool agx_queue_leave(struct agx_device *adev, struct agx_queue *q)
 	int ret;
 
 	down_read(&adev->publish_sem);
-	mutex_lock(&adev->queues_lock);
-	list_del(&q->node);
-	mutex_unlock(&adev->queues_lock);
 	for (;;) {
-		ret = 0;
+		ret = -ENODEV;
 		if (READ_ONCE(adev->crashed) || READ_ONCE(adev->wedged))
 			break;
+		ret = 0;
 		while (next < ARRAY_SIZE(owners)) {
 			ret = owners[next] ? agx_lane_destroy_context(adev, owners[next], &target) : 0;
 			if (ret < 0)
@@ -1792,6 +1790,9 @@ static bool agx_queue_leave(struct agx_device *adev, struct agx_queue *q)
 		flush_work(&adev->recovery_work);
 		down_read(&adev->publish_sem);
 	}
+	mutex_lock(&adev->queues_lock);
+	list_del(&q->node);
+	mutex_unlock(&adev->queues_lock);
 	up_read(&adev->publish_sem);
 	return !ret;
 }

@@ -680,6 +680,7 @@ int agx_control(struct agx_device *adev)
 		return -EIO;
 	}
 	writel(3, adev->sgx + AGX_CURSOR_TAIL_MMIO + AGX_CURSOR_CONTROL_TAIL);
+	adev->control_epoch = 3;
 	ops->map_notify(adev->status_b, state_va, ring_va);
 
 	wmb();
@@ -738,35 +739,38 @@ int agx_control_post(struct agx_device *adev, const void *msg, u32 *target)
 	memcpy(adev->control_ring + tail * sz->control_msg, msg, sz->control_msg);
 	wmb();
 	writel(next, adev->sgx + AGX_CURSOR_TAIL_MMIO + AGX_CURSOR_CONTROL_TAIL);
+	WRITE_ONCE(adev->control_epoch, adev->control_epoch + 1);
 	if (target)
-		*target = next;
+		*target = adev->control_epoch;
 	ret = agx_doorbell(adev, adev->fw->ops->control_kick());
 out:
 	mutex_unlock(&adev->control_lock);
 	return ret;
 }
 
-static bool agx_control_reached(u32 cursor, u32 target, u32 entries)
+static bool agx_control_reached(u32 now, u32 cursor, u32 target, u32 entries)
 {
-	return cursor < entries && (cursor + entries - target) % entries < entries / 2;
+	return cursor < entries && (s32)(now - (now - cursor) % entries - target) >= 0;
 }
 
 int agx_control_wait(struct agx_device *adev, u32 target, unsigned int ms)
 {
 	const struct agx_fw_sizes *sz = adev->fw->sizes;
-	u32 entries = sz->control_ring / sz->control_msg, read, done, tail;
+	u32 entries = sz->control_ring / sz->control_msg, now, read, done, tail;
 	ktime_t start = ktime_get();
 
 	for (;;) {
+		now = READ_ONCE(adev->control_epoch);
+		rmb();
 		agx_control_cursors(adev, &read, &done, &tail);
-		if (agx_control_reached(read, target, entries) &&
-		    agx_control_reached(done, target, entries))
+		if (agx_control_reached(now, read, target, entries) &&
+		    agx_control_reached(now, done, target, entries))
 			return 0;
 		if (READ_ONCE(adev->recovery_event))
 			return -EAGAIN;
 		if (READ_ONCE(adev->crashed) || ktime_ms_delta(ktime_get(), start) > ms) {
 			dev_err_ratelimited(adev->dev, "control ring cursors %u/%u/%u never reached %u\n",
-					    read, done, tail, target);
+					    read, done, tail, target % entries);
 			return -ETIMEDOUT;
 		}
 		usleep_range(200, 500);

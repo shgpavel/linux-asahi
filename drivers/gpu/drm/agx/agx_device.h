@@ -152,6 +152,7 @@ struct agx_device {
 	struct mutex cdm_lock;
 	struct mutex render_lock;
 	struct mutex control_lock;
+	u32 control_epoch;
 	u32 render_epochs[2];
 	u32 render_count;
 	u32 nr_rworks;
