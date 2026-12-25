@@ -729,7 +729,7 @@ int agx_render_validate(const struct drm_asahi_cmd_render *c, u64 *scratch)
 	if (!c->isp_scissor_base || (c->isp_scissor_base | c->isp_dbias_base |
 				     c->isp_oclqry_base | c->sampler_heap) & 7)
 		return -EINVAL;
-	if (!c->sampler_heap != !c->sampler_count)
+	if (!c->sampler_heap != !c->sampler_count || c->sampler_count == U32_MAX)
 		return -EINVAL;
 	if (!c->eot.usc || !c->partial_eot.usc || (!c->bg.usc && c->bg.rsrc_spec) ||
 	    (!c->partial_bg.usc && c->partial_bg.rsrc_spec))

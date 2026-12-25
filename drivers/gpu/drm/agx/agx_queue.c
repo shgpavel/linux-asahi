@@ -2075,6 +2075,8 @@ static int agx_submit(struct agx_queue *q, struct drm_file *file, const void *cm
 		if (jobs[i])
 			jobs[i]->done = kzalloc(sizeof(*jobs[i]->done), GFP_KERNEL_ACCOUNT);
 		if (!jobs[i] || !jobs[i]->done) {
+			kfree(jobs[i]);
+			jobs[i] = NULL;
 			ret = -ENOMEM;
 			goto out_jobs;
 		}
