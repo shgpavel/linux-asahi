@@ -170,6 +170,8 @@ struct agx_device {
 	unsigned long finished_at[2];
 	wait_queue_head_t flight_wq;
 	struct delayed_work done_work;
+	struct delayed_work hang_work;
+	unsigned long hang_at;
 	struct workqueue_struct *done_wq;
 	struct workqueue_struct *submit_wq;
 	struct workqueue_struct *grow_wq;
@@ -195,6 +197,7 @@ struct agx_device {
 	unsigned int trial_suspects;
 	bool trial_hang;
 	bool trial_over;
+	bool trial_slow;
 	bool flight_busy;
 	u32 recoveries;
 	u32 grow_head;
