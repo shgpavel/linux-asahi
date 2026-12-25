@@ -1132,34 +1132,11 @@ static int agx_stop(struct agx_device *adev, bool *took)
 	return ret;
 }
 
-static int agx_resume(struct agx_device *adev)
-{
-	const struct agx_fw_ops *ops = adev->fw->ops;
-	int ret;
-
-	wmb();
-	ops->recovery_set_state(adev->status_b, AGX_RECOVERY_RESUME);
-	wmb();
-	ret = agx_recovery_wait(adev, AGX_RECOVERY_RECOVERED, AGX_RECOVERY_DONE_MS);
-	if (ret)
-		return ret;
-	WRITE_ONCE(adev->stopped_at, jiffies);
-	smp_wmb();
-	WRITE_ONCE(adev->recoveries, adev->recoveries + 1);
-	wmb();
-	ops->recovery_set_state(adev->status_b, AGX_RECOVERY_RUNNING);
-	wmb();
-	return 0;
-}
-
 static void agx_reset_state(struct agx_device *adev)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
 
 	agx_channels_show(adev);
-	agx_reset_lanes(adev);
-	agx_render_reset(adev);
-	agx_cdm_pools_reset(adev);
 	if (agx_reset_work_cursors(adev))
 		dev_warn(adev->dev, "work channel cursors did not reset\n");
 	adev->cdm_epoch = 0;
@@ -1167,6 +1144,37 @@ static void agx_reset_state(struct agx_device *adev)
 	adev->render_epochs[1] = 0;
 	ops->recovery_clear(adev->subpipe);
 	ops->recovery_rebuild(adev->status_b);
+}
+
+static void agx_reset_memory(struct agx_device *adev)
+{
+	agx_reset_lanes(adev);
+	agx_render_reset(adev);
+	agx_cdm_pools_reset(adev);
+}
+
+static int agx_resume(struct agx_device *adev, bool reset)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	int ret;
+
+	if (reset)
+		agx_reset_state(adev);
+	wmb();
+	ops->recovery_set_state(adev->status_b, AGX_RECOVERY_RESUME);
+	wmb();
+	ret = agx_recovery_wait(adev, AGX_RECOVERY_RECOVERED, AGX_RECOVERY_DONE_MS);
+	if (ret)
+		return ret;
+	if (reset)
+		agx_reset_memory(adev);
+	WRITE_ONCE(adev->stopped_at, jiffies);
+	smp_wmb();
+	WRITE_ONCE(adev->recoveries, adev->recoveries + 1);
+	wmb();
+	ops->recovery_set_state(adev->status_b, AGX_RECOVERY_RUNNING);
+	wmb();
+	return 0;
 }
 
 static int agx_recover_once(struct agx_device *adev)
@@ -1196,9 +1204,7 @@ static int agx_recover_once(struct agx_device *adev)
 	spin_unlock(&adev->flight_lock);
 	if (!ret) {
 		WRITE_ONCE(adev->recovery_handled, ops->recovery_count(adev->status_b));
-		if (host)
-			agx_reset_state(adev);
-		ret = agx_resume(adev) ?: agx_control_rekick(adev);
+		ret = agx_resume(adev, host) ?: agx_control_rekick(adev);
 	}
 	if (ret)
 		dev_err(adev->dev, "GPU recovery failed (%d, %s stop, count %llu, state %u); the GPU stays down until reboot\n",
