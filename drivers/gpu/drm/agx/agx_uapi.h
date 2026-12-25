@@ -42,10 +42,19 @@ enum agx_res {
 	AGX_RES_QUEUES,
 	AGX_RES_STAMPS,
 	AGX_RES_MEMORY,
+	AGX_RES_TOTAL,
 	AGX_NR_RES,
 };
 
-struct agx_user;
+struct agx_user {
+	struct list_head node;
+	struct agx_device *adev;
+	kuid_t uid;
+	unsigned int files;
+	unsigned int nr_events;
+	unsigned int nr_leased;
+	atomic64_t used[AGX_NR_RES];
+};
 
 struct agx_usage {
 	struct kref ref;

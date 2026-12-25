@@ -17,14 +17,6 @@
 #define AGX_STAMPS_PER_FILE	SZ_8M
 #define AGX_STAMPS_PER_USER	(48ULL * SZ_1M)
 
-struct agx_user {
-	struct list_head node;
-	struct agx_device *adev;
-	kuid_t uid;
-	unsigned int files;
-	atomic64_t used[AGX_NR_RES];
-};
-
 static u64 agx_limit(enum agx_res r, bool user)
 {
 	u64 ram = (u64)totalram_pages() << PAGE_SHIFT;
@@ -38,6 +30,8 @@ static u64 agx_limit(enum agx_res r, bool user)
 		return user ? AGX_STAMPS_PER_USER : AGX_STAMPS_PER_FILE;
 	case AGX_RES_MEMORY:
 		return user ? ram / 2 : ram / 4;
+	case AGX_RES_TOTAL:
+		return ram / 4 * 3;
 	default:
 		return 0;
 	}
@@ -51,7 +45,7 @@ static bool agx_take(atomic64_t *used, u64 n, u64 limit)
 	return false;
 }
 
-int agx_charge(struct agx_usage *u, enum agx_res r, u64 n)
+static int agx_charge_one(struct agx_usage *u, enum agx_res r, u64 n)
 {
 	if (!agx_take(&u->used[r], n, agx_limit(r, false)))
 		return -ENOSPC;
@@ -62,11 +56,30 @@ int agx_charge(struct agx_usage *u, enum agx_res r, u64 n)
 	return 0;
 }
 
-void agx_uncharge(struct agx_usage *u, enum agx_res r, u64 n)
+static void agx_uncharge_one(struct agx_usage *u, enum agx_res r, u64 n)
 {
 	atomic64_sub(n, &u->used[r]);
 	if (u->user)
 		atomic64_sub(n, &u->user->used[r]);
+}
+
+int agx_charge(struct agx_usage *u, enum agx_res r, u64 n)
+{
+	int ret = agx_charge_one(u, r, n);
+
+	if (ret || r != AGX_RES_MEMORY)
+		return ret;
+	ret = agx_charge_one(u, AGX_RES_TOTAL, n);
+	if (ret)
+		agx_uncharge_one(u, r, n);
+	return ret;
+}
+
+void agx_uncharge(struct agx_usage *u, enum agx_res r, u64 n)
+{
+	agx_uncharge_one(u, r, n);
+	if (r == AGX_RES_MEMORY)
+		agx_uncharge_one(u, AGX_RES_TOTAL, n);
 }
 
 static struct agx_user *agx_user_get(struct agx_device *adev, kuid_t uid)

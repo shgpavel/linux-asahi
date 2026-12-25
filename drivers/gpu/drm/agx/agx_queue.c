@@ -57,6 +57,8 @@ MODULE_PARM_DESC(queue_depth, "jobs in flight per queue for queues created after
 
 #define AGX_FLIGHT_MAX	120
 #define AGX_FLIGHT_FAIR	60
+#define AGX_EVENTS_USER	23
+#define AGX_FLIGHT_USER	90
 #define AGX_EVENTS_FAIR	15
 #define AGX_POOR_MS	100
 #define AGX_QUEUE_PENDING	1024
@@ -142,6 +144,8 @@ static void agx_lease_drop(struct agx_queue *q)
 	clear_bit(q->event, &adev->queue_events);
 	q->event = 0;
 	q->usage->nr_events--;
+	if (q->usage->user)
+		q->usage->user->nr_events--;
 }
 
 static void agx_lease_put(struct agx_job *job)
@@ -154,6 +158,8 @@ static void agx_lease_put(struct agx_job *job)
 		return;
 	job->leased = false;
 	q->usage->nr_leased--;
+	if (q->usage->user)
+		q->usage->user->nr_leased--;
 	if (adev->nr_leased-- == AGX_FLIGHT_MAX)
 		agx_lease_wake(adev);
 	if (--q->holders)
@@ -1205,7 +1211,9 @@ static bool agx_event_ok(struct agx_device *adev, const struct agx_queue *q, uns
 static bool agx_lease_get(struct agx_device *adev, struct agx_queue *q)
 {
 	struct agx_usage *u = q->usage;
-	bool rich = u->nr_events >= AGX_EVENTS_FAIR || u->nr_leased >= AGX_FLIGHT_FAIR;
+	bool rich = u->nr_events >= AGX_EVENTS_FAIR || u->nr_leased >= AGX_FLIGHT_FAIR ||
+		    (u->user && (u->user->nr_events >= AGX_EVENTS_USER ||
+				 u->user->nr_leased >= AGX_FLIGHT_USER));
 	unsigned int i = 1;
 
 	lockdep_assert_held(&adev->flight_lock);
@@ -1224,6 +1232,8 @@ static bool agx_lease_get(struct agx_device *adev, struct agx_queue *q)
 	set_bit(i, &adev->queue_events);
 	q->event = i;
 	u->nr_events++;
+	if (u->user)
+		u->user->nr_events++;
 	agx_queue_events(q);
 	if (!rich)
 		adev->lease_poor = 0;
@@ -1266,6 +1276,8 @@ static struct dma_fence *agx_prepare_job(struct drm_sched_job *sj, struct drm_sc
 		if (agx_lease_get(adev, q)) {
 			q->holders++;
 			q->usage->nr_leased++;
+			if (q->usage->user)
+				q->usage->user->nr_leased++;
 			adev->nr_leased++;
 			job->leased = true;
 			spin_unlock(&adev->flight_lock);

@@ -35,6 +35,11 @@ bool agx_root_only(void)
 	return !READ_ONCE(unprivileged);
 }
 
+struct agx_gem {
+	struct drm_gem_shmem_object shmem;
+	struct agx_usage *usage;
+};
+
 static struct agx_device *to_agx(struct drm_device *drm)
 {
 	return container_of(drm, struct agx_device, drm);
@@ -139,7 +144,7 @@ static int agx_ioctl_vm_bind(struct drm_device *drm, void *data, struct drm_file
 	int ret = 0;
 
 	if (a->pad || !a->num_binds || a->num_binds > AGX_DRM_BINDS_MAX ||
-	    a->stride < offsetofend(struct drm_asahi_gem_bind_op, addr))
+	    a->stride < offsetofend(struct drm_asahi_gem_bind_op, addr) || a->stride > PAGE_SIZE)
 		return -EINVAL;
 	vm = agx_vm_get(f, a->vm_id);
 	if (!vm)
@@ -151,6 +156,9 @@ static int agx_ioctl_vm_bind(struct drm_device *drm, void *data, struct drm_file
 		if (!ret)
 			ret = agx_vm_bind(vm, file, op.flags, op.handle, op.offset, op.range,
 					  op.addr);
+		if (!ret && fatal_signal_pending(current))
+			ret = -EINTR;
+		cond_resched();
 	}
 	agx_vm_put(vm);
 	return ret;
@@ -159,6 +167,7 @@ static int agx_ioctl_vm_bind(struct drm_device *drm, void *data, struct drm_file
 static int agx_ioctl_gem_create(struct drm_device *drm, void *data, struct drm_file *file)
 {
 	u32 known = DRM_ASAHI_GEM_WRITEBACK | DRM_ASAHI_GEM_VM_PRIVATE;
+	struct agx_file *f = file->driver_priv;
 	struct drm_asahi_gem_create *a = data;
 	struct drm_gem_shmem_object *shmem;
 	int ret;
@@ -166,9 +175,15 @@ static int agx_ioctl_gem_create(struct drm_device *drm, void *data, struct drm_f
 	if (a->flags & ~known || a->pad || !a->size || a->size > AGX_DRM_GEM_MAX ||
 	    (!(a->flags & DRM_ASAHI_GEM_VM_PRIVATE) && a->vm_id))
 		return -EINVAL;
+	if (agx_charge(f->usage, AGX_RES_TOTAL, ALIGN(a->size, PAGE_SIZE)))
+		return -ENOMEM;
 	shmem = drm_gem_shmem_create(drm, ALIGN(a->size, PAGE_SIZE));
-	if (IS_ERR(shmem))
+	if (IS_ERR(shmem)) {
+		agx_uncharge(f->usage, AGX_RES_TOTAL, ALIGN(a->size, PAGE_SIZE));
 		return PTR_ERR(shmem);
+	}
+	kref_get(&f->usage->ref);
+	container_of(shmem, struct agx_gem, shmem)->usage = f->usage;
 	shmem->map_wc = !(a->flags & DRM_ASAHI_GEM_WRITEBACK);
 	ret = drm_gem_handle_create(file, &shmem->base, &a->handle);
 	drm_gem_object_put(&shmem->base);
@@ -458,8 +473,21 @@ static void agx_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	}
 }
 
+static void agx_gem_free(struct drm_gem_object *obj)
+{
+	struct agx_usage *usage = container_of(to_drm_gem_shmem_obj(obj), struct agx_gem,
+					       shmem)->usage;
+	u64 size = obj->size;
+
+	drm_gem_shmem_object_free(obj);
+	if (!usage)
+		return;
+	agx_uncharge(usage, AGX_RES_TOTAL, size);
+	agx_usage_put(usage);
+}
+
 static const struct drm_gem_object_funcs agx_gem_funcs = {
-	.free = drm_gem_shmem_object_free,
+	.free = agx_gem_free,
 	.close = agx_gem_close,
 	.status = agx_gem_status,
 	.print_info = drm_gem_shmem_object_print_info,
@@ -474,12 +502,13 @@ static const struct drm_gem_object_funcs agx_gem_funcs = {
 
 static struct drm_gem_object *agx_gem_create_object(struct drm_device *drm, size_t size)
 {
-	struct drm_gem_shmem_object *shmem = kzalloc(sizeof(*shmem), GFP_KERNEL_ACCOUNT);
+	struct agx_gem *gem = kzalloc(sizeof(*gem), GFP_KERNEL_ACCOUNT);
 
-	if (!shmem)
+	BUILD_BUG_ON(offsetof(struct agx_gem, shmem));
+	if (!gem)
 		return ERR_PTR(-ENOMEM);
-	shmem->base.funcs = &agx_gem_funcs;
-	return &shmem->base;
+	gem->shmem.base.funcs = &agx_gem_funcs;
+	return &gem->shmem.base;
 }
 
 const struct drm_driver agx_drm_driver = {
