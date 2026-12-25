@@ -29,6 +29,7 @@
 
 #define AGX_POLL_MS		50
 #define AGX_DESTROY_TIMEOUT_MS	1000
+#define AGX_DESTROY_TRIES	3
 #define AGX_MAX_COMMANDS	64
 #define AGX_EVENT_DONE		1
 #define AGX_EVENT_OPENING	13
@@ -1651,25 +1652,54 @@ err:
 	return ERR_PTR(ret);
 }
 
-static bool agx_queue_destroy_contexts(struct agx_device *adev, struct agx_queue *q)
+static int agx_queue_destroy_contexts(struct agx_device *adev, struct agx_queue *q, u32 *target)
 {
 	const struct agx_lane *owners[2] = { &q->lane, q->rlanes ? &q->rlanes->ta : NULL };
-	bool posted = false;
+	int ret, posted = 0;
 	unsigned int i;
-	u32 target = 0;
-	int ret;
 
 	if (READ_ONCE(adev->crashed) || READ_ONCE(adev->wedged))
-		return false;
+		return -ENODEV;
 	for (i = 0; i < ARRAY_SIZE(owners); i++) {
 		if (!owners[i])
 			continue;
-		ret = agx_lane_destroy_context(adev, owners[i], &target);
+		ret = agx_lane_destroy_context(adev, owners[i], target);
 		if (ret < 0)
-			return false;
-		posted |= ret > 0;
+			return ret;
+		posted |= ret;
 	}
-	return !posted || !agx_control_wait(adev, target, AGX_DESTROY_TIMEOUT_MS);
+	return posted;
+}
+
+static bool agx_queue_leave(struct agx_device *adev, struct agx_queue *q)
+{
+	unsigned int k;
+	u32 target = 0;
+	int left, ret;
+
+	down_read(&adev->publish_sem);
+	left = agx_queue_destroy_contexts(adev, q, &target);
+	mutex_lock(&adev->queues_lock);
+	list_del(&q->node);
+	mutex_unlock(&adev->queues_lock);
+	for (k = 0; left > 0 && k < AGX_DESTROY_TRIES; k++) {
+		ret = agx_control_wait(adev, target, AGX_DESTROY_TIMEOUT_MS);
+		if (!ret) {
+			left = 0;
+			break;
+		}
+		up_read(&adev->publish_sem);
+		if (ret == -ETIMEDOUT) {
+			spin_lock(&adev->flight_lock);
+			adev->recovery_forced = true;
+			spin_unlock(&adev->flight_lock);
+		}
+		queue_work(system_highpri_wq, &adev->recovery_work);
+		flush_work(&adev->recovery_work);
+		down_read(&adev->publish_sem);
+	}
+	up_read(&adev->publish_sem);
+	return !left;
 }
 
 static void agx_queue_release(struct kref *ref)
@@ -1692,12 +1722,7 @@ static void agx_queue_release(struct kref *ref)
 	mutex_unlock(&q->submit_lock);
 
 	drm_sched_fini(&q->sched);
-	down_read(&adev->publish_sem);
-	destroyed = agx_queue_destroy_contexts(adev, q);
-	mutex_lock(&adev->queues_lock);
-	list_del(&q->node);
-	mutex_unlock(&adev->queues_lock);
-	up_read(&adev->publish_sem);
+	destroyed = agx_queue_leave(adev, q);
 	if (q->rlanes) {
 		mutex_lock(&q->vm->lock);
 		agx_rlanes_unmap(q->rlanes);

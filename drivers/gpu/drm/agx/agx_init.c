@@ -754,9 +754,11 @@ int agx_control_wait(struct agx_device *adev, u32 target, unsigned int ms)
 		if (agx_control_reached(read, target, entries) &&
 		    agx_control_reached(done, target, entries))
 			return 0;
+		if (READ_ONCE(adev->recovery_event))
+			return -EAGAIN;
 		if (READ_ONCE(adev->crashed) || ktime_ms_delta(ktime_get(), start) > ms) {
-			dev_err(adev->dev, "control ring cursors %u/%u/%u never reached %u\n", read,
-				done, tail, target);
+			dev_err_ratelimited(adev->dev, "control ring cursors %u/%u/%u never reached %u\n",
+					    read, done, tail, target);
 			return -ETIMEDOUT;
 		}
 		usleep_range(200, 500);
