@@ -292,19 +292,32 @@ static u64 agx_rctx_block_va(const struct agx_rctx *c, unsigned int i)
 	       (u64)(i - AGX_TVB_LOW_BLOCKS) * AGX_TVB_BLOCK_STRIDE;
 }
 
+static u32 agx_rctx_block_id(const struct agx_rctx *c, unsigned int i)
+{
+	return (agx_rctx_block_va(c, i) - AGX_CONTEXT_BASE) / AGX_TVB_ID_UNIT;
+}
+
 static void agx_rctx_tvb_state(struct agx_device *adev, struct agx_rctx *c, struct agx_rfw *f)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
 	u64 tvb = AGX_RDR_TVB + (u64)c->id * AGX_RDR_TVB_STRIDE;
+	void *pages = f->high + AGX_TVB_BLOCK_LIST_SIZE;
 	struct agx_tvb_va *t = &c->tvb;
+	unsigned int i, j;
 	u64 off;
 
 	t->nr_blocks = c->blocks;
 	for (off = 0; off < AGX_TVB_LOW; off += AGX_UAT_PAGE)
 		ops->tvb_page(f->low + off, t, tvb + off);
 	ops->tvb_page(f->counter, t, t->counter);
-	for (off = 0; off < AGX_TVB_HIGH; off += AGX_UAT_PAGE)
-		ops->tvb_page(f->high + off, t, t->blocks + off);
+	memset(f->high, 0, AGX_TVB_HIGH);
+	for (i = 0; i < c->blocks; i++) {
+		u32 id = agx_rctx_block_id(c, i);
+
+		agx_wr64(f->high + i * sizeof(u64), id);
+		for (j = 0; j < AGX_TVB_BLOCK_PAGES; j++)
+			agx_wr32(pages + (i * AGX_TVB_BLOCK_PAGES + j) * sizeof(u32), id + j);
+	}
 	ops->buffer_descriptor(adev->slot_table + t->slot * 16, AGX_TVB_PAGE_ALIAS,
 			       c->blocks * AGX_TVB_BLOCK_PAGES, 0, 0, false);
 }
@@ -328,7 +341,6 @@ static int agx_rctx_tvb(struct agx_device *adev, struct agx_rctx *c, struct agx_
 		.discard = AGX_TVB_DISCARD,
 		.slot = AGX_RDR_SLOT(c->id),
 		.nr_blocks = c->blocks,
-		.extra_id = (c->private + AGX_RP_EXTRA - AGX_CONTEXT_BASE) / AGX_TVB_ID_UNIT,
 	};
 	ret = c->alloc(c->alloc_ctx, AGX_TVB_POOL_SLOTS, AGX_UAT_PAGE, AGX_PROT_GPU_SHARED_RW,
 		       NULL) ?:
@@ -490,8 +502,7 @@ static u32 agx_rctx_grow(struct agx_device *adev, struct agx_rctx *c, struct agx
 	if (n <= old)
 		return old;
 	for (i = old; i < n; i++)
-		agx_wr64(f->high + i * sizeof(u64),
-			 (agx_rctx_block_va(c, i) - AGX_CONTEXT_BASE) / AGX_TVB_ID_UNIT);
+		agx_wr64(f->high + i * sizeof(u64), agx_rctx_block_id(c, i));
 	wmb();
 	agx_wr64(f->low + AGX_TVB_CONTROL, (u64)n << 32 | n);
 	wmb();

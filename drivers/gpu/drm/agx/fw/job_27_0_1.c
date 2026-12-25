@@ -17,14 +17,11 @@
 #define FW27_MERGE_NUMERATOR		0x3fddb3d9
 #define FW27_NR_SCENES			AGX_NR_SCENES
 #define FW27_TVB_PAGE			0x4000
-#define FW27_TVB_FIXED_BLOCKS		AGX_TVB_BLOCKS
 #define FW27_TVB_BLOCK_PAGES		AGX_TVB_BLOCK_PAGES
 #define FW27_TVB_BLOCK_SIZE		AGX_TVB_BLOCK_SIZE
 #define FW27_TVB_MAX_BLOCKS		6579
 #define FW27_TVB_BUDGET			2193
 #define FW27_TVB_ID_UNIT		0x8000
-#define FW27_TVB_FIRST_ID		((AGX_TVB_BLOCK_BASE - AGX_CONTEXT_BASE) / FW27_TVB_ID_UNIT)
-#define FW27_TVB_ID_STRIDE		(AGX_TVB_BLOCK_STRIDE / FW27_TVB_ID_UNIT)
 #define FW27_TVB_PAGE_ALIAS		AGX_TVB_PAGE_ALIAS
 #define FW27_TVB_PAGE_LIST		AGX_TVB_PAGE_LIST
 #define FW27_CONTEXT_BASE		AGX_CONTEXT_BASE
@@ -962,17 +959,10 @@ static void fw27_put64(void *out, u32 off, u64 v)
 	memcpy(out + off, &(__le64){ cpu_to_le64(v) }, sizeof(v));
 }
 
-static u32 fw27_tvb_id(const struct agx_tvb_va *t, unsigned int i)
-{
-	if (i < FW27_TVB_FIXED_BLOCKS)
-		return FW27_TVB_FIRST_ID + i * FW27_TVB_ID_STRIDE;
-	return t->extra_id + (i - FW27_TVB_FIXED_BLOCKS) * FW27_TVB_ID_STRIDE;
-}
-
 void fw27_tvb_page(void *out, const struct agx_tvb_va *t, u64 va)
 {
 	u32 blocks = t->nr_blocks;
-	unsigned int i, j;
+	unsigned int i;
 
 	memset(out, 0, FW27_TVB_PAGE);
 	if (va == t->manager) {
@@ -998,13 +988,6 @@ void fw27_tvb_page(void *out, const struct agx_tvb_va *t, u64 va)
 		fw27_put32(out, 0x60, 1);
 	} else if (va == t->counter) {
 		fw27_put32(out, 0x00, 1);
-	} else if (va == t->blocks) {
-		for (i = 0; i < blocks; i++)
-			fw27_put32(out, i * 8, fw27_tvb_id(t, i));
-	} else if (va == t->pages) {
-		for (i = 0; i < blocks; i++)
-			for (j = 0; j < FW27_TVB_BLOCK_PAGES; j++)
-				fw27_put32(out, (i * FW27_TVB_BLOCK_PAGES + j) * 4, fw27_tvb_id(t, i) + j);
 	} else if (va == t->scenes) {
 		for (i = 0; i < FW27_NR_SCENES; i++) {
 			void *r = out + i * FW27_SCENE_RECORD;
