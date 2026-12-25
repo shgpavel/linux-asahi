@@ -379,9 +379,10 @@ static void agx_drm_postclose(struct drm_device *drm, struct drm_file *file)
 	bool killed = current->flags & PF_EXITING && current->exit_code == SIGKILL;
 	long left = killed ? 0 : HZ;
 
+	f->usage->gone_at = jiffies + left;
+	smp_store_release(&f->usage->gone, true);
 	xa_for_each(&f->queues, id, q)
 		left = agx_queue_drain(q, left);
-	WRITE_ONCE(f->usage->gone, true);
 	xa_for_each(&f->queues, id, q)
 		agx_queue_kill(q);
 	xa_for_each(&f->queues, id, q)

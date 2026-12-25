@@ -76,7 +76,7 @@ MODULE_PARM_DESC(queue_depth, "jobs in flight per queue for queues created after
 #define AGX_SETTLE_AGE	(600 * HZ)
 #define AGX_TRIAL_MS	500
 #define AGX_TRIAL_RENDER_MS	3000
-#define AGX_TRIAL_USER	(30 * HZ)
+#define AGX_TRIAL_USER	(20 * HZ)
 #define AGX_LONG	HZ
 #define AGX_HANG_RETRY	(HZ / 10)
 
@@ -868,7 +868,7 @@ static void agx_trial_end(struct agx_device *adev)
 {
 	struct agx_user *user = adev->trial ? adev->trial->user : NULL;
 
-	if (user && adev->trial_slow) {
+	if (user) {
 		if (user->trial_gen != adev->trial_gen)
 			user->trial_spent = 0;
 		user->trial_gen = adev->trial_gen;
@@ -877,14 +877,19 @@ static void agx_trial_end(struct agx_device *adev)
 	if (adev->trial)
 		agx_usage_put(adev->trial);
 	adev->trial = NULL;
+	adev->trial_queue = NULL;
 	adev->trial_over = false;
 }
 
-static bool agx_trial_poor(const struct agx_queue *q)
+static bool agx_trial_poor(const struct agx_usage *u)
 {
-	const struct agx_user *user = q->usage->user;
+	return u->user && u->user->trial_gen == u->user->adev->trial_gen &&
+	       u->user->trial_spent >= AGX_TRIAL_USER;
+}
 
-	return user && user->trial_gen == q->adev->trial_gen && user->trial_spent >= AGX_TRIAL_USER;
+static bool agx_usage_gone(const struct agx_usage *u)
+{
+	return smp_load_acquire(&u->gone) && time_after_eq(jiffies, u->gone_at);
 }
 
 static void agx_condemn(struct agx_queue *q, int error)
@@ -1036,6 +1041,8 @@ static void agx_judge(struct agx_device *adev)
 			agx_condemn(job->q, error);
 		else if (job && adev->trial_over)
 			job->q->trial = AGX_TRIAL_SLOW;
+		else if (!job && adev->trial_over && adev->trial_queue)
+			adev->trial_queue->trial = AGX_TRIAL_NONE;
 		agx_trial_end(adev);
 		return;
 	}
@@ -1343,28 +1350,16 @@ static bool agx_recovery_due(struct agx_device *adev)
 	return due;
 }
 
-static unsigned int agx_tried_left(struct agx_device *adev)
-{
-	unsigned int n = 0;
-	struct agx_job *job;
-
-	spin_lock(&adev->flight_lock);
-	list_for_each_entry(job, &adev->flight, flight)
-		n += job->tried;
-	spin_unlock(&adev->flight_lock);
-	return n;
-}
-
 static bool agx_flight_settle(struct agx_device *adev)
 {
-	unsigned int left = agx_tried_left(adev), now;
+	unsigned int left = READ_ONCE(adev->nr_flight), now;
 
 	while (!list_empty_careful(&adev->flight) && !agx_recovery_due(adev) &&
-	       time_before(jiffies, adev->trial_end) && (left || !adev->trial_slow)) {
+	       time_before(jiffies, adev->trial_end)) {
 		agx_uapi_kick(adev);
 		wait_event_timeout(adev->flight_wq, list_empty_careful(&adev->flight) ||
 						    READ_ONCE(adev->recovery_event), 1);
-		now = agx_tried_left(adev);
+		now = READ_ONCE(adev->nr_flight);
 		if (adev->trial_slow && now != left)
 			adev->trial_end = jiffies + adev->trial_window;
 		left = now;
@@ -1378,7 +1373,7 @@ static struct agx_job *agx_next_parked(struct agx_device *adev, const struct agx
 
 	spin_lock(&adev->flight_lock);
 	list_for_each_entry(job, &adev->parked, flight) {
-		if (!q || job->q == q) {
+		if (!q || (job->q == q && (job->tried || !adev->trial_slow))) {
 			next = job;
 			break;
 		}
@@ -1419,16 +1414,29 @@ static unsigned long agx_slow_window(struct agx_device *adev, const struct agx_q
 	return min(full, msecs_to_jiffies(AGX_TRIAL_RENDER_MS));
 }
 
-static void agx_drop_gone(struct agx_device *adev, struct list_head *failed)
+static void agx_drop_suspects(struct agx_device *adev, struct list_head *failed)
 {
 	bool dropped = false;
 	struct agx_job *job;
 
 	list_for_each_entry(job, &adev->parked, flight) {
-		if (agx_trial_state(job->q) == AGX_TRIAL_NONE || !READ_ONCE(job->q->usage->gone))
+		struct agx_usage *u = job->q->usage;
+		bool gone = agx_usage_gone(u);
+
+		if (agx_trial_state(job->q) == AGX_TRIAL_NONE || agx_queue_lost(job->q) ||
+		    (!gone && !agx_trial_poor(u)))
 			continue;
+		if (!gone)
+			dev_info_ratelimited(adev->dev, "%s[%d]: dropped, not run alone; its user's programs took %u s of that already\n",
+					     u->comm, u->pid, jiffies_to_msecs(u->user->trial_spent) / 1000);
+		job->error = gone ? -ECANCELED : -ETIMEDOUT;
 		WRITE_ONCE(job->q->lost, true);
+		wake_up(&job->q->room);
 		dropped = true;
+		if (gone || u->dropped_gen == adev->trial_gen)
+			continue;
+		u->dropped_gen = adev->trial_gen;
+		agx_strike(adev, u, "was dropped after a hang");
 	}
 	if (!dropped)
 		return;
@@ -1437,30 +1445,21 @@ static void agx_drop_gone(struct agx_device *adev, struct list_head *failed)
 	agx_take_failed(adev, failed);
 }
 
-static void agx_drop_poor(struct agx_device *adev, struct list_head *failed)
+static void agx_mark_tried(struct agx_device *adev, const struct agx_queue *q)
 {
+	unsigned int count[2] = {};
+	bool skipped[2] = {};
 	struct agx_job *job;
 
 	list_for_each_entry(job, &adev->parked, flight) {
-		if (agx_trial_state(job->q) != AGX_TRIAL_SLOW || !agx_trial_poor(job->q) ||
-		    agx_queue_lost(job->q))
+		unsigned int kind = job->render;
+
+		if (job->q != q)
 			continue;
-		dev_info_ratelimited(adev->dev, "%s[%d]: not run alone, its user's programs took %u s of that already\n",
-				     job->q->usage->comm, job->q->usage->pid,
-				     jiffies_to_msecs(job->q->usage->user->trial_spent) / 1000);
-		agx_condemn(job->q, -ETIMEDOUT);
+		job->tried = !skipped[kind] && count[kind]++ <= kind &&
+			     !(skipped[!kind] && job->barrier[kind] != DRM_ASAHI_BARRIER_NONE);
+		skipped[kind] |= !job->tried;
 	}
-	agx_take_failed(adev, failed);
-}
-
-static void agx_mark_tried(struct agx_device *adev, const struct agx_queue *q, bool slow)
-{
-	unsigned int renders = 0, computes = 0;
-	struct agx_job *job;
-
-	list_for_each_entry(job, &adev->parked, flight)
-		if (job->q == q)
-			job->tried = slow && (job->render ? renders++ < 2 : !computes++);
 }
 
 static struct agx_queue *agx_next_trial(struct agx_device *adev, struct list_head *failed)
@@ -1470,8 +1469,7 @@ static struct agx_queue *agx_next_trial(struct agx_device *adev, struct list_hea
 	bool several = false, compute = false;
 
 	lockdep_assert_held(&adev->flight_lock);
-	agx_drop_gone(adev, failed);
-	agx_drop_poor(adev, failed);
+	agx_drop_suspects(adev, failed);
 	list_for_each_entry(job, &adev->parked, flight) {
 		enum agx_trial state = agx_trial_state(job->q);
 
@@ -1501,7 +1499,8 @@ static struct agx_queue *agx_next_trial(struct agx_device *adev, struct list_hea
 							msecs_to_jiffies(AGX_TRIAL_MS);
 		adev->trial_start = jiffies;
 		adev->trial_end = jiffies + adev->trial_window;
-		agx_mark_tried(adev, next, adev->trial_slow);
+		adev->trial_queue = next;
+		agx_mark_tried(adev, next);
 	}
 	return next;
 }
@@ -1509,20 +1508,18 @@ static struct agx_queue *agx_next_trial(struct agx_device *adev, struct list_hea
 static bool agx_trial_wait(struct agx_device *adev)
 {
 	bool passed = agx_flight_settle(adev);
-	unsigned int left = agx_tried_left(adev);
-	struct agx_job *job;
 
-	if (!passed && agx_recovery_due(adev))
+	if (!passed && agx_recovery_due(adev)) {
+		spin_lock(&adev->flight_lock);
+		adev->trial_over |= agx_hang_pending(adev);
+		spin_unlock(&adev->flight_lock);
 		return false;
+	}
 	spin_lock(&adev->flight_lock);
 	if (passed) {
+		if (adev->trial_queue)
+			adev->trial_queue->trial = AGX_TRIAL_NONE;
 		agx_trial_end(adev);
-	} else if (adev->trial_slow && !left) {
-		job = list_first_entry_or_null(&adev->flight, struct agx_job, flight);
-		if (job)
-			job->q->trial = AGX_TRIAL_NONE;
-		agx_trial_end(adev);
-		adev->recovery_forced = true;
 	} else {
 		if (adev->trial_slow)
 			adev->recovery_error = -ETIMEDOUT;
@@ -2013,10 +2010,15 @@ static enum drm_gpu_sched_stat agx_timedout_job(struct drm_sched_job *sj)
 static void agx_queue_free(struct kref *ref)
 {
 	struct agx_queue *q = container_of(ref, struct agx_queue, mem);
+	struct agx_device *adev = q->adev;
 
+	spin_lock(&adev->flight_lock);
+	if (adev->trial_queue == q)
+		adev->trial_queue = NULL;
+	spin_unlock(&adev->flight_lock);
 	agx_vm_put(q->vm);
 	agx_uncharge(q->usage, AGX_RES_QUEUES, 1);
-	wake_up(&q->adev->flight_wq);
+	wake_up(&adev->flight_wq);
 	agx_usage_put(q->usage);
 	dma_fence_put(q->timed);
 	kfree(q->rlanes);

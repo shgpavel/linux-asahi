@@ -206,6 +206,7 @@ struct agx_device {
 	unsigned long trial_end;
 	unsigned long trial_window;
 	unsigned long trial_start;
+	struct agx_queue *trial_queue;
 	unsigned int trial_stuck;
 	unsigned int trial_users;
 	struct agx_usage *trial_only;

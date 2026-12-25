@@ -72,7 +72,9 @@ struct agx_usage {
 	bool banned;
 	bool closed;
 	bool gone;
+	unsigned long gone_at;
 	u32 trial_gen;
+	u32 dropped_gen;
 };
 
 struct agx_vm {

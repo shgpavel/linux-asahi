@@ -160,6 +160,7 @@ struct agx_usage *agx_usage_new(struct agx_device *adev)
 	get_task_comm(u->comm, current);
 	u->pid = task_tgid_nr(current);
 	u->trial_gen = READ_ONCE(adev->trial_gen) - 1;
+	u->dropped_gen = u->trial_gen;
 	return u;
 }
 
