@@ -38,7 +38,7 @@
 #define AGX_RECOVERY_STOP_MS	2000
 #define AGX_RECOVERY_DONE_MS	2000
 #define AGX_RECOVERY_SHOWN	8
-#define AGX_RECOVERY_ROUNDS	512
+#define AGX_RECOVERY_ROUNDS	4096
 #define AGX_QUIESCE_MS		2000
 #define AGX_SETTLE_MS		500
 #define AGX_SETTLE_TRIES	100
@@ -869,6 +869,18 @@ static void agx_reap_stopped(struct agx_device *adev, bool fault)
 	}
 }
 
+static bool agx_stopped_again(struct agx_device *adev)
+{
+	struct agx_job *job;
+
+	lockdep_assert_held(&adev->flight_lock);
+	list_for_each_entry(job, &adev->flight, flight) {
+		if (job->victim)
+			return true;
+	}
+	return false;
+}
+
 static unsigned int agx_mark_victims(struct agx_device *adev, u32 culprit, u32 reason)
 {
 	int error = reason == AGX_RECOVERY_TIMEOUT ? -ETIMEDOUT : -EIO;
@@ -879,6 +891,10 @@ static unsigned int agx_mark_victims(struct agx_device *adev, u32 culprit, u32 r
 	lockdep_assert_held(&adev->flight_lock);
 	agx_show_victims(adev);
 	agx_reap_stopped(adev, true);
+	if (agx_stopped_again(adev)) {
+		adev->recovery_forced = true;
+		return 0;
+	}
 	list_for_each_entry(job, &adev->flight, flight) {
 		guilty = false;
 		job->suspect = agx_job_victim(adev, job, culprit, &guilty);
