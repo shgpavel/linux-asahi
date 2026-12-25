@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/capability.h>
-#include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <drm/drm_drv.h>
@@ -81,7 +80,7 @@ static int agx_ioctl_vm_create(struct drm_device *drm, void *data, struct drm_fi
 	u32 id;
 	int ret;
 
-	vm = agx_vm_create(to_agx(drm), a->kernel_start, a->kernel_end);
+	vm = agx_vm_create(to_agx(drm), f->usage, a->kernel_start, a->kernel_end);
 	if (IS_ERR(vm))
 		return PTR_ERR(vm);
 	ret = xa_alloc(&f->vms, &id, vm, xa_limit_32b, GFP_KERNEL);
@@ -198,7 +197,7 @@ static int agx_ioctl_gem_bind_object(struct drm_device *drm, void *data, struct 
 	case DRM_ASAHI_BIND_OBJECT_OP_BIND:
 		if (a->flags != DRM_ASAHI_BIND_OBJECT_USAGE_TIMESTAMPS)
 			return -EINVAL;
-		ret = agx_ts_bind(to_agx(drm), file, a->handle, a->offset, a->range, &ts);
+		ret = agx_ts_bind(to_agx(drm), f->usage, file, a->handle, a->offset, a->range, &ts);
 		if (ret)
 			return ret;
 		ret = xa_alloc(&f->objects, &id, ts, xa_limit_32b, GFP_KERNEL);
@@ -327,17 +326,14 @@ static int agx_drm_open(struct drm_device *drm, struct drm_file *file)
 
 	if (!capable(CAP_SYS_ADMIN))
 		return -EACCES;
-	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	f = kzalloc(sizeof(*f), GFP_KERNEL_ACCOUNT);
 	if (!f)
 		return -ENOMEM;
-	f->usage = kzalloc(sizeof(*f->usage), GFP_KERNEL);
+	f->usage = agx_usage_new(to_agx(drm));
 	if (!f->usage) {
 		kfree(f);
 		return -ENOMEM;
 	}
-	kref_init(&f->usage->ref);
-	get_task_comm(f->usage->comm, current);
-	f->usage->pid = task_tgid_nr(current);
 	f->adev = to_agx(drm);
 	xa_init_flags(&f->vms, XA_FLAGS_ALLOC1);
 	xa_init_flags(&f->queues, XA_FLAGS_ALLOC1);
@@ -468,7 +464,7 @@ static const struct drm_gem_object_funcs agx_gem_funcs = {
 
 static struct drm_gem_object *agx_gem_create_object(struct drm_device *drm, size_t size)
 {
-	struct drm_gem_shmem_object *shmem = kzalloc(sizeof(*shmem), GFP_KERNEL);
+	struct drm_gem_shmem_object *shmem = kzalloc(sizeof(*shmem), GFP_KERNEL_ACCOUNT);
 
 	if (!shmem)
 		return ERR_PTR(-ENOMEM);

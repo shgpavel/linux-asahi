@@ -19,8 +19,8 @@ static void agx_ts_flush(void)
 	isb();
 }
 
-int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 offset, u64 range,
-		struct agx_ts **out)
+int agx_ts_bind(struct agx_device *adev, struct agx_usage *usage, struct drm_file *file, u32 handle,
+		u64 offset, u64 range, struct agx_ts **out)
 {
 	struct sg_dma_page_iter it;
 	struct drm_gem_object *obj;
@@ -43,10 +43,13 @@ int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 
 		ret = PTR_ERR(sgt);
 		goto put;
 	}
-	ts = kzalloc(sizeof(*ts), GFP_KERNEL);
+	ret = agx_charge(usage, AGX_RES_STAMPS, range);
+	if (ret)
+		goto put;
+	ts = kzalloc(sizeof(*ts), GFP_KERNEL_ACCOUNT);
 	if (!ts) {
 		ret = -ENOMEM;
-		goto put;
+		goto uncharge;
 	}
 	ret = drm_gem_vmap(obj, &ts->map);
 	if (ret)
@@ -83,6 +86,8 @@ int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 
 	agx_ts_flush();
 
 	kref_init(&ts->ref);
+	kref_get(&usage->ref);
+	ts->usage = usage;
 	ts->adev = adev;
 	ts->obj = obj;
 	ts->size = range;
@@ -94,6 +99,8 @@ unlock:
 	drm_gem_vunmap(obj, &ts->map);
 free:
 	kfree(ts);
+uncharge:
+	agx_uncharge(usage, AGX_RES_STAMPS, range);
 put:
 	drm_gem_object_put(obj);
 	return ret;
@@ -111,6 +118,8 @@ static void agx_ts_release(struct kref *ref)
 	mutex_unlock(&adev->arena_lock);
 	drm_gem_vunmap(ts->obj, &ts->map);
 	drm_gem_object_put(ts->obj);
+	agx_uncharge(ts->usage, AGX_RES_STAMPS, ts->size);
+	agx_usage_put(ts->usage);
 	kfree(ts);
 }
 

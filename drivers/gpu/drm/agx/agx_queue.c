@@ -55,6 +55,10 @@ module_param(queue_depth, uint, 0644);
 MODULE_PARM_DESC(queue_depth, "jobs in flight per queue for queues created afterwards (8 default, at most 8)");
 
 #define AGX_FLIGHT_MAX	120
+#define AGX_FLIGHT_FAIR	60
+#define AGX_EVENTS_FAIR	15
+#define AGX_POOR_MS	100
+#define AGX_QUEUE_PENDING	1024
 #define AGX_TIMEOUT_MAX	6
 #define AGX_STRIKES_MAX	3
 #define AGX_STRIKES_AGE	(600 * HZ)
@@ -136,6 +140,7 @@ static void agx_lease_drop(struct agx_queue *q)
 		return;
 	clear_bit(q->event, &adev->queue_events);
 	q->event = 0;
+	q->usage->nr_events--;
 }
 
 static void agx_lease_put(struct agx_job *job)
@@ -147,21 +152,14 @@ static void agx_lease_put(struct agx_job *job)
 	if (!job->leased)
 		return;
 	job->leased = false;
+	q->usage->nr_leased--;
+	if (adev->nr_leased-- == AGX_FLIGHT_MAX)
+		agx_lease_wake(adev);
 	if (--q->holders)
 		return;
 	agx_lease_drop(q);
 	agx_lease_wake(adev);
 	wake_up(&adev->flight_wq);
-}
-
-static void agx_usage_free(struct kref *ref)
-{
-	kfree(container_of(ref, struct agx_usage, ref));
-}
-
-void agx_usage_put(struct agx_usage *u)
-{
-	kref_put(&u->ref, agx_usage_free);
 }
 
 static void agx_job_account(struct agx_job *job)
@@ -1202,20 +1200,35 @@ static bool agx_event_ok(struct agx_device *adev, const struct agx_queue *q, uns
 
 static bool agx_lease_get(struct agx_device *adev, struct agx_queue *q)
 {
+	struct agx_usage *u = q->usage;
+	bool rich = u->nr_events >= AGX_EVENTS_FAIR || u->nr_leased >= AGX_FLIGHT_FAIR;
 	unsigned int i = 1;
 
 	lockdep_assert_held(&adev->flight_lock);
+	if (rich && adev->lease_poor &&
+	    time_before(jiffies, adev->lease_poor + msecs_to_jiffies(AGX_POOR_MS)))
+		return false;
+	if (adev->nr_leased >= AGX_FLIGHT_MAX)
+		goto full;
 	if (q->holders)
 		return !adev->lease_fence;
 	for_each_clear_bit_from(i, &adev->queue_events, AGX_QUEUE_EVENTS)
 		if (agx_event_ok(adev, q, i))
 			break;
 	if (i >= AGX_QUEUE_EVENTS)
-		return false;
+		goto full;
 	set_bit(i, &adev->queue_events);
 	q->event = i;
+	u->nr_events++;
 	agx_queue_events(q);
+	if (!rich)
+		adev->lease_poor = 0;
 	return true;
+
+full:
+	if (!rich)
+		adev->lease_poor = jiffies | 1;
+	return false;
 }
 
 static struct dma_fence *agx_timed_job(struct agx_job *job)
@@ -1248,6 +1261,8 @@ static struct dma_fence *agx_prepare_job(struct drm_sched_job *sj, struct drm_sc
 		spin_lock(&adev->flight_lock);
 		if (agx_lease_get(adev, q)) {
 			q->holders++;
+			q->usage->nr_leased++;
+			adev->nr_leased++;
 			job->leased = true;
 			spin_unlock(&adev->flight_lock);
 			kfree(f);
@@ -1360,7 +1375,6 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 
 	dma_fence_init(job->done, &agx_fence_ops, NULL, q->fence_context, ++q->seqno);
 	job->done_init = true;
-	wait_event_timeout(adev->flight_wq, READ_ONCE(adev->nr_flight) < AGX_FLIGHT_MAX, HZ);
 	down_read(&adev->publish_sem);
 	if (!error && (READ_ONCE(adev->wedged) || READ_ONCE(adev->crashed)))
 		error = -ENODEV;
@@ -1454,6 +1468,7 @@ static void agx_queue_free(struct kref *ref)
 	struct agx_queue *q = container_of(ref, struct agx_queue, mem);
 
 	agx_vm_put(q->vm);
+	agx_uncharge(q->usage, AGX_RES_QUEUES, 1);
 	agx_usage_put(q->usage);
 	dma_fence_put(q->timed);
 	kfree(q->rlanes);
@@ -1480,6 +1495,8 @@ static void agx_free_job(struct drm_sched_job *sj)
 	else
 		kfree(job->done);
 	kfree(job);
+	if (atomic_dec_return(&q->pending) < AGX_QUEUE_PENDING)
+		wake_up(&q->room);
 	kref_put(&q->mem, agx_queue_free);
 }
 
@@ -1529,9 +1546,15 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm,
 		return ERR_PTR(-ENODEV);
 	if (READ_ONCE(usage->banned))
 		return ERR_PTR(-EACCES);
-	q = kzalloc(sizeof(*q), GFP_KERNEL);
-	if (!q)
+	ret = agx_charge(usage, AGX_RES_QUEUES, 1);
+	if (ret)
+		return ERR_PTR(ret);
+	q = kzalloc(sizeof(*q), GFP_KERNEL_ACCOUNT);
+	if (!q) {
+		agx_uncharge(usage, AGX_RES_QUEUES, 1);
 		return ERR_PTR(-ENOMEM);
+	}
+	init_waitqueue_head(&q->room);
 	q->adev = adev;
 	kref_init(&q->ref);
 	kref_init(&q->mem);
@@ -1588,6 +1611,7 @@ err:
 		if (q->work[i].save_va)
 			agx_vm_client_put(vm, q->work[i].save_va);
 	mutex_unlock(&vm->lock);
+	agx_uncharge(usage, AGX_RES_QUEUES, 1);
 	agx_usage_put(usage);
 	kfree(q);
 	return ERR_PTR(ret);
@@ -1765,7 +1789,7 @@ static int agx_queue_render(struct agx_queue *q, u64 scratch, bool exclusive, u3
 	if (ret)
 		goto out;
 	if (!q->rlanes) {
-		l = kzalloc(sizeof(*l), GFP_KERNEL);
+		l = kzalloc(sizeof(*l), GFP_KERNEL_ACCOUNT);
 		if (!l) {
 			ret = -ENOMEM;
 			goto out;
@@ -1917,6 +1941,8 @@ static void agx_free_unpushed(struct agx_job *job)
 		agx_ts_put(job->ts[k]);
 	kfree(job->done);
 	kfree(job);
+	if (atomic_dec_return(&q->pending) < AGX_QUEUE_PENDING)
+		wake_up(&q->room);
 	kref_put(&q->mem, agx_queue_free);
 }
 
@@ -1986,9 +2012,9 @@ static int agx_submit(struct agx_queue *q, struct drm_file *file, const void *cm
 	}
 
 	for (i = 0; i < n; i++) {
-		jobs[i] = kzalloc(sizeof(*jobs[i]), GFP_KERNEL);
+		jobs[i] = kzalloc(sizeof(*jobs[i]), GFP_KERNEL_ACCOUNT);
 		if (jobs[i])
-			jobs[i]->done = kzalloc(sizeof(*jobs[i]->done), GFP_KERNEL);
+			jobs[i]->done = kzalloc(sizeof(*jobs[i]->done), GFP_KERNEL_ACCOUNT);
 		if (!jobs[i] || !jobs[i]->done) {
 			ret = -ENOMEM;
 			goto out_jobs;
@@ -2005,6 +2031,7 @@ static int agx_submit(struct agx_queue *q, struct drm_file *file, const void *cm
 		INIT_LIST_HEAD(&jobs[i]->flight);
 		jobs[i]->q = q;
 		kref_get(&q->mem);
+		atomic_inc(&q->pending);
 		jobs[i]->render = args[i].render;
 		jobs[i]->barrier[0] = args[i].barrier[0];
 		jobs[i]->barrier[1] = args[i].barrier[1];
@@ -2099,6 +2126,10 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 	struct agx_device *adev = q->adev;
 	int ret;
 
+	ret = wait_event_interruptible(q->room, atomic_read(&q->pending) < AGX_QUEUE_PENDING ||
+						agx_queue_lost(q));
+	if (ret)
+		return ret;
 	spin_lock(&adev->submit_lock);
 	adev->fw->ops->submit_begin(adev->region_c);
 	spin_unlock(&adev->submit_lock);
@@ -2125,6 +2156,8 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	INIT_WORK(&adev->grow_work, agx_grow_work);
 	INIT_WORK(&adev->recovery_work, agx_recovery_work);
 	INIT_LIST_HEAD(&adev->parked);
+	INIT_LIST_HEAD(&adev->users);
+	spin_lock_init(&adev->users_lock);
 	adev->lease_context = dma_fence_context_alloc(1);
 	INIT_LIST_HEAD(&adev->queues);
 	mutex_init(&adev->queues_lock);

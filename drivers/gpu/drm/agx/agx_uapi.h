@@ -37,8 +37,22 @@ enum agx_engine {
 	AGX_NR_ENGINES,
 };
 
+enum agx_res {
+	AGX_RES_SPACES,
+	AGX_RES_QUEUES,
+	AGX_RES_STAMPS,
+	AGX_RES_MEMORY,
+	AGX_NR_RES,
+};
+
+struct agx_user;
+
 struct agx_usage {
 	struct kref ref;
+	struct agx_user *user;
+	atomic64_t used[AGX_NR_RES];
+	unsigned int nr_events;
+	unsigned int nr_leased;
 	atomic64_t busy_ns[AGX_NR_ENGINES];
 	char comm[TASK_COMM_LEN];
 	pid_t pid;
@@ -50,6 +64,7 @@ struct agx_usage {
 struct agx_vm {
 	struct kref ref;
 	struct agx_device *adev;
+	struct agx_usage *usage;
 	struct mutex lock;
 	struct agx_uat uat;
 	struct agx_space low;
@@ -94,6 +109,8 @@ struct agx_queue {
 	struct mutex submit_lock;
 	struct dma_fence *last[2];
 	struct dma_fence *timed;
+	atomic_t pending;
+	wait_queue_head_t room;
 	struct agx_usage *usage;
 	u64 done_ns;
 	u64 fence_context;
@@ -107,6 +124,7 @@ struct agx_queue {
 struct agx_ts {
 	struct kref ref;
 	struct agx_device *adev;
+	struct agx_usage *usage;
 	struct drm_gem_object *obj;
 	struct drm_mm_node node;
 	struct iosys_map map;
@@ -151,7 +169,8 @@ int agx_uapi_register(struct agx_device *adev);
 int agx_uapi_queues_init(struct agx_device *adev);
 void agx_uapi_kick(struct agx_device *adev);
 
-struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kernel_end);
+struct agx_vm *agx_vm_create(struct agx_device *adev, struct agx_usage *usage, u64 kernel_start,
+			     u64 kernel_end);
 void agx_vm_put(struct agx_vm *vm);
 void agx_vm_memory(struct agx_vm *vm, u64 *owned, u64 *mapped);
 void agx_vm_close(struct agx_vm *vm, struct drm_gem_object *obj);
@@ -170,12 +189,15 @@ void agx_pool_id_put(struct agx_device *adev, u32 id);
 
 struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm,
 				   struct agx_usage *usage);
+struct agx_usage *agx_usage_new(struct agx_device *adev);
 void agx_usage_put(struct agx_usage *u);
+int agx_charge(struct agx_usage *u, enum agx_res r, u64 n);
+void agx_uncharge(struct agx_usage *u, enum agx_res r, u64 n);
 void agx_queue_put(struct agx_queue *q);
 int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
 		     const void *syncs, u32 in, u32 out);
-int agx_ts_bind(struct agx_device *adev, struct drm_file *file, u32 handle, u64 offset, u64 range,
-		struct agx_ts **out);
+int agx_ts_bind(struct agx_device *adev, struct agx_usage *usage, struct drm_file *file, u32 handle,
+		u64 offset, u64 range, struct agx_ts **out);
 void agx_ts_put(struct agx_ts *ts);
 
 #endif

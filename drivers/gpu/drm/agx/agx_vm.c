@@ -40,7 +40,11 @@ static void *agx_vm_table_alloc(void *ctx, u64 *pa)
 	dma_addr_t dma;
 	void *cpu;
 
+	if (agx_charge(vm->usage, AGX_RES_MEMORY, AGX_UAT_PAGE))
+		return NULL;
 	cpu = dma_alloc_coherent(vm->adev->dev, AGX_UAT_PAGE, &dma, GFP_KERNEL);
+	if (!cpu)
+		agx_uncharge(vm->usage, AGX_RES_MEMORY, AGX_UAT_PAGE);
 	*pa = dma;
 	return cpu;
 }
@@ -50,6 +54,7 @@ static void agx_vm_table_free(void *ctx, void *cpu, u64 pa)
 	struct agx_vm *vm = ctx;
 
 	dma_free_coherent(vm->adev->dev, AGX_UAT_PAGE, cpu, pa);
+	agx_uncharge(vm->usage, AGX_RES_MEMORY, AGX_UAT_PAGE);
 }
 
 static void agx_vm_flush(struct agx_vm *vm)
@@ -67,6 +72,25 @@ static void agx_vm_flush(struct agx_vm *vm)
 	agx_uat_free_dead(&vm->uat, &dead);
 }
 
+static struct agx_backing *agx_vm_backing(struct agx_vm *vm, size_t size)
+{
+	struct agx_backing *b;
+
+	if (agx_charge(vm->usage, AGX_RES_MEMORY, size))
+		return NULL;
+	b = agx_backing_alloc(vm->adev, size);
+	if (!b)
+		agx_uncharge(vm->usage, AGX_RES_MEMORY, size);
+	return b;
+}
+
+static void agx_vm_backing_free(struct agx_vm *vm, struct agx_alloc *a)
+{
+	agx_backing_free(vm->adev, a->backing);
+	agx_uncharge(vm->usage, AGX_RES_MEMORY, a->size);
+	kfree(a);
+}
+
 static int agx_vm_alloc_one(struct agx_vm *vm, u64 va, size_t size, u64 prot, void **cpu)
 {
 	struct agx_alloc *a;
@@ -77,23 +101,21 @@ static int agx_vm_alloc_one(struct agx_vm *vm, u64 va, size_t size, u64 prot, vo
 		return -ENOMEM;
 	a->size = ALIGN(size, AGX_UAT_PAGE);
 	a->va = va;
-	a->backing = agx_backing_alloc(vm->adev, a->size);
+	a->backing = agx_vm_backing(vm, a->size);
 	if (!a->backing) {
 		kfree(a);
 		return -ENOMEM;
 	}
 	ret = agx_backing_map(&vm->low, va, a->backing, 0, a->size, prot);
 	if (ret) {
-		agx_backing_free(vm->adev, a->backing);
-		kfree(a);
+		agx_vm_backing_free(vm, a);
 		return ret;
 	}
 	ret = xa_insert(&vm->allocs, va / AGX_UAT_PAGE, a, GFP_KERNEL);
 	if (ret) {
 		agx_space_unmap(&vm->low, va, a->size);
 		agx_vm_flush(vm);
-		agx_backing_free(vm->adev, a->backing);
-		kfree(a);
+		agx_vm_backing_free(vm, a);
 		return ret;
 	}
 	vm->owned += a->size;
@@ -121,10 +143,8 @@ int agx_vm_unalloc(void *ctx, u64 va, size_t size)
 	if (list_empty(&gone))
 		return 0;
 	agx_vm_flush(vm);
-	list_for_each_entry_safe(a, at, &gone, node) {
-		agx_backing_free(vm->adev, a->backing);
-		kfree(a);
-	}
+	list_for_each_entry_safe(a, at, &gone, node)
+		agx_vm_backing_free(vm, a);
 	return 0;
 }
 
@@ -277,7 +297,7 @@ int agx_vm_render(struct agx_vm *vm, struct agx_rctx **out)
 	    vm->kernel_start + AGX_RENDER_PRIVATE_SIZE > AGX_CONTEXT_BASE + AGX_RENDER_SPAN ||
 	    vm->kernel_start + AGX_RENDER_PRIVATE_SIZE > vm->kernel_end)
 		return -EOPNOTSUPP;
-	c = kzalloc(sizeof(*c), GFP_KERNEL);
+	c = kzalloc(sizeof(*c), GFP_KERNEL_ACCOUNT);
 	if (!c)
 		return -ENOMEM;
 	id = agx_pool_id_get(vm->adev);
@@ -452,10 +472,8 @@ static void agx_vm_free(struct agx_vm *vm)
 	if (vm->pool_id)
 		agx_cdm_pool_fini(vm->adev, &vm->pool);
 	agx_vm_maps_put(&vm->maps);
-	xa_for_each(&vm->allocs, page, a) {
-		agx_backing_free(vm->adev, a->backing);
-		kfree(a);
-	}
+	xa_for_each(&vm->allocs, page, a)
+		agx_vm_backing_free(vm, a);
 	xa_destroy(&vm->allocs);
 	if (vm->rctx) {
 		agx_pool_id_put(vm->adev, vm->rctx->id);
@@ -469,11 +487,14 @@ static void agx_vm_free(struct agx_vm *vm)
 		mutex_unlock(&vm->adev->arena_lock);
 	}
 	agx_uat_destroy(&vm->uat);
+	agx_uncharge(vm->usage, AGX_RES_SPACES, 1);
+	agx_usage_put(vm->usage);
 	mutex_destroy(&vm->lock);
 	kfree(vm);
 }
 
-struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kernel_end)
+struct agx_vm *agx_vm_create(struct agx_device *adev, struct agx_usage *usage, u64 kernel_start,
+			     u64 kernel_end)
 {
 	struct agx_vm *vm;
 	int ret;
@@ -484,9 +505,16 @@ struct agx_vm *agx_vm_create(struct agx_device *adev, u64 kernel_start, u64 kern
 	    (kernel_start < AGX_POOL_END && kernel_end > AGX_POOL_START))
 		return ERR_PTR(-EINVAL);
 
-	vm = kzalloc(sizeof(*vm), GFP_KERNEL);
-	if (!vm)
+	ret = agx_charge(usage, AGX_RES_SPACES, 1);
+	if (ret)
+		return ERR_PTR(ret);
+	vm = kzalloc(sizeof(*vm), GFP_KERNEL_ACCOUNT);
+	if (!vm) {
+		agx_uncharge(usage, AGX_RES_SPACES, 1);
 		return ERR_PTR(-ENOMEM);
+	}
+	kref_get(&usage->ref);
+	vm->usage = usage;
 	kref_init(&vm->ref);
 	mutex_init(&vm->lock);
 	xa_init(&vm->allocs);
@@ -577,7 +605,7 @@ static int agx_vm_clear(struct agx_vm *vm, u64 addr, u64 end)
 		overlap |= m->va < end && m->va + m->size > addr;
 	if (!overlap)
 		return 0;
-	spare = kzalloc(sizeof(*spare), GFP_KERNEL);
+	spare = kzalloc(sizeof(*spare), GFP_KERNEL_ACCOUNT);
 	if (!spare)
 		return -ENOMEM;
 
@@ -640,7 +668,7 @@ static int agx_vm_map(struct agx_vm *vm, struct drm_gem_object *obj, u64 offset,
 	sgt = drm_gem_shmem_get_pages_sgt(shmem);
 	if (IS_ERR(sgt))
 		return PTR_ERR(sgt);
-	m = kzalloc(sizeof(*m), GFP_KERNEL);
+	m = kzalloc(sizeof(*m), GFP_KERNEL_ACCOUNT);
 	if (!m)
 		return -ENOMEM;
 

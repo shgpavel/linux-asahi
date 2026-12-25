@@ -177,6 +177,10 @@ struct agx_device {
 	struct agx_grow_req grows[AGX_GROW_QUEUE];
 	struct work_struct recovery_work;
 	struct list_head parked;
+	struct list_head users;
+	spinlock_t users_lock;
+	unsigned int nr_leased;
+	unsigned long lease_poor;
 	struct list_head queues;
 	struct mutex queues_lock;
 	struct rw_semaphore publish_sem;
