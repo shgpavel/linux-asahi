@@ -137,6 +137,7 @@ struct agx_usage *agx_usage_new(struct agx_device *adev)
 	kref_init(&u->ref);
 	get_task_comm(u->comm, current);
 	u->pid = task_tgid_nr(current);
+	u->trial_gen = READ_ONCE(adev->trial_gen) - 1;
 	return u;
 }
 

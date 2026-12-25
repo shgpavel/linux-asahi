@@ -68,6 +68,7 @@ struct agx_usage {
 	unsigned int strikes;
 	unsigned long strike_at;
 	bool banned;
+	u32 trial_gen;
 };
 
 struct agx_vm {
@@ -128,6 +129,7 @@ struct agx_queue {
 	bool lost;
 	enum agx_trial trial;
 	u32 trial_gen;
+	bool stuck;
 	struct list_head node;
 	struct work_struct release;
 };
@@ -164,6 +166,7 @@ struct agx_job {
 	bool hung;
 	bool parked;
 	bool victim;
+	bool suspect;
 	int error;
 };
 
