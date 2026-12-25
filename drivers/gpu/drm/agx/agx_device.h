@@ -195,7 +195,11 @@ struct agx_device {
 	struct agx_usage *trial;
 	u32 trial_gen;
 	unsigned long trial_end;
-	unsigned int trial_suspects;
+	unsigned long trial_window;
+	unsigned int trial_queues;
+	struct agx_usage *trial_only;
+	bool trial_mixed;
+	bool trial_guilty;
 	bool trial_hang;
 	bool trial_over;
 	bool trial_slow;
