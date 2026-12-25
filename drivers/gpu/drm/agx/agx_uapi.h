@@ -166,6 +166,7 @@ struct agx_file {
 };
 
 int agx_uapi_register(struct agx_device *adev);
+bool agx_root_only(void);
 int agx_uapi_queues_init(struct agx_device *adev);
 void agx_uapi_kick(struct agx_device *adev);
 

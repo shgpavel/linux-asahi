@@ -379,8 +379,9 @@ int agx_boot(struct agx_device *adev, enum agx_stop stop)
 		ret = agx_uapi_register(adev);
 		if (ret)
 			return agx_wedge(adev, "uapi", ret);
-		dev_info(dev, "up in %lld ms, render node registered (root only)\n",
-			 ktime_ms_delta(ktime_get(), start));
+		dev_info(dev, "up in %lld ms, render node registered (%s)\n",
+			 ktime_ms_delta(ktime_get(), start),
+			 agx_root_only() ? "root only" : "all users");
 		return 0;
 	}
 

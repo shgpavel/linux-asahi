@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/capability.h>
+#include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <drm/drm_drv.h>
@@ -24,6 +25,15 @@
 #define AGX_DRM_COMMANDS	64
 #define AGX_DRM_ATTACHMENTS	16
 #define AGX_SGX_ID		0xd04000
+
+static bool unprivileged;
+module_param(unprivileged, bool, 0644);
+MODULE_PARM_DESC(unprivileged, "let programs without CAP_SYS_ADMIN use the GPU (default 0)");
+
+bool agx_root_only(void)
+{
+	return !READ_ONCE(unprivileged);
+}
 
 static struct agx_device *to_agx(struct drm_device *drm)
 {
@@ -324,7 +334,7 @@ static int agx_drm_open(struct drm_device *drm, struct drm_file *file)
 {
 	struct agx_file *f;
 
-	if (!capable(CAP_SYS_ADMIN))
+	if (agx_root_only() && !capable(CAP_SYS_ADMIN))
 		return -EACCES;
 	f = kzalloc(sizeof(*f), GFP_KERNEL_ACCOUNT);
 	if (!f)
