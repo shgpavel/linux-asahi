@@ -464,10 +464,12 @@ static bool agx_drain_events(struct agx_device *adev)
 		u64 count;
 
 		if (ops->recovery_event(event, &count, &culprit)) {
-			adev->recovery_event = max(adev->recovery_event, count + 1);
-			adev->recovery_culprit = culprit;
-			queue_work(system_highpri_wq, &adev->recovery_work);
-			wake_up(&adev->flight_wq);
+			if (count + 1 > adev->recovery_handled) {
+				adev->recovery_event = count + 1;
+				adev->recovery_culprit = culprit;
+				queue_work(system_highpri_wq, &adev->recovery_work);
+				wake_up(&adev->flight_wq);
+			}
 		} else if (ops->grow_request(event, &r)) {
 			agx_queue_grow(adev, &r);
 		} else if (kind != AGX_EVENT_DONE && kind != AGX_EVENT_OPENING) {
@@ -1242,21 +1244,24 @@ static int agx_recover_once(struct agx_device *adev)
 	reason = ops->recovery_reason(adev->status_b);
 	fault = ops->recovery_fault(adev->status_b);
 	spin_lock(&adev->flight_lock);
+	if (!ret && host)
+		ops->rx_consume(adev->rx_state[AGX_RX_EVENT], ops->rx_write(adev->rx_state[AGX_RX_EVENT]));
+	else if (!ret && !agx_drain_events(adev))
+		WRITE_ONCE(adev->wedged, true);
 	culprit = adev->recovery_culprit;
 	adev->recovery_culprit = U32_MAX;
+	adev->recovery_event = 0;
 	if (!ret && host) {
-		if (!agx_drain_events(adev))
-			WRITE_ONCE(adev->wedged, true);
 		parked = agx_park_jobs(adev, &failures);
 	} else if (!ret) {
 		victims = agx_mark_victims(adev, culprit, reason);
 		adev->recovery_forced |= took;
 	}
-	spin_unlock(&adev->flight_lock);
-	if (!ret) {
+	if (!ret)
 		WRITE_ONCE(adev->recovery_handled, ops->recovery_count(adev->status_b));
+	spin_unlock(&adev->flight_lock);
+	if (!ret)
 		ret = agx_resume(adev, host) ?: agx_control_rekick(adev);
-	}
 	if (ret)
 		dev_err(adev->dev, "GPU recovery failed (%d, %s stop, count %llu, state %u); the GPU stays down until reboot\n",
 			ret, took ? "host" : "firmware", ops->recovery_count(adev->status_b),

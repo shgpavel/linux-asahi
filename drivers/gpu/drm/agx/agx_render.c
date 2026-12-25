@@ -524,6 +524,8 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 	if (adev->fw->sizes->control_msg > sizeof(msg))
 		return -EINVAL;
 	mutex_lock(&adev->render_lock);
+	if (r->resets != adev->render_resets)
+		goto stale;
 	f = id < ARRAY_SIZE(adev->rfw) ? adev->rfw[id] : NULL;
 	c = f ? f->rctx : NULL;
 	if (c && c->context == r->context && c->hold &&
@@ -537,10 +539,8 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 		mutex_lock(&adev->render_lock);
 		f = adev->rfw[id];
 	}
-	if (r->resets != adev->render_resets) {
-		mutex_unlock(&adev->render_lock);
-		return 0;
-	}
+	if (r->resets != adev->render_resets)
+		goto stale;
 	c = f ? f->rctx : NULL;
 	matched = c && c->context == r->context;
 	if (matched) {
@@ -561,6 +561,10 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 		dev_dbg(adev->dev, "tiler pool %u: %u -> %u blocks of %u reserved, %u at most (request %u, subpipe %u)\n",
 			id, old, now, backed, max, r->counter, r->subpipe);
 	return ret;
+
+stale:
+	mutex_unlock(&adev->render_lock);
+	return 0;
 }
 
 struct agx_rwork_store {
