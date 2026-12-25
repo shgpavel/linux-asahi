@@ -255,7 +255,7 @@ int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc 
 		      agx_alloc_at(adev, &adev->fw_space, w->work_va + AGX_WORK_SHARED, AGX_UAT_PAGE,
 				   AGX_PROT_FW_SHARED_RW, &w->shared, NULL) ?:
 		      agx_space_map(&adev->ctx_low, w->alias, pa, AGX_UAT_PAGE,
-				    AGX_PROT_GPU_SHARED_RW);
+				    AGX_PROT_GPU_SHARED_RO);
 		if (ret) {
 			dev_warn_ratelimited(adev->dev, "compute Work %u: allocation failed: %d\n",
 					     adev->nr_works - 1, ret);

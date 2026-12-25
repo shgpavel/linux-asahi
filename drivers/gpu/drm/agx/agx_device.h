@@ -98,6 +98,7 @@ struct agx_device {
 	struct apple_rtkit *rtk;
 	void *handoff;
 	struct agx_uat uat;
+	struct agx_uat ctx_uat;
 	struct agx_space fw_space;
 	struct agx_space ctx_low;
 	struct agx_space ctx_high;

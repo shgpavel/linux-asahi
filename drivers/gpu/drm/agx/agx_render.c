@@ -656,7 +656,7 @@ int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rc
 
 			if (!reuse)
 				ret = agx_space_map(&adev->ctx_low, alias, page, AGX_UAT_PAGE,
-						    AGX_PROT_GPU_SHARED_RW);
+						    AGX_PROT_GPU_SHARED_RO);
 		}
 	}
 	if (ret) {

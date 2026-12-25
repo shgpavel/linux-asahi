@@ -486,8 +486,8 @@ static int agx_build_context0(struct agx_device *adev, u64 slot_pa, u64 shared_p
 	__le64 *ttbs;
 	int i, ret;
 
-	ret = agx_space_new(&adev->uat, &adev->ctx_low, 0, AGX_UAT_TOP_LEVEL) ?:
-	      agx_space_new(&adev->uat, &adev->ctx_high, 0, AGX_UAT_TOP_LEVEL);
+	ret = agx_space_new(&adev->ctx_uat, &adev->ctx_low, 0, AGX_UAT_TOP_LEVEL) ?:
+	      agx_space_new(&adev->ctx_uat, &adev->ctx_high, 0, AGX_UAT_TOP_LEVEL);
 	if (ret)
 		return ret;
 	for (i = 0; i < ARRAY_SIZE(agx_low_pools); i++) {
@@ -559,6 +559,10 @@ int agx_init(struct agx_device *adev)
 	agx_uat_init(&adev->uat);
 	adev->uat.alloc = agx_table_alloc;
 	adev->uat.ctx = adev;
+	agx_uat_init(&adev->ctx_uat);
+	adev->ctx_uat.leaf = AGX_PTE_NG;
+	adev->ctx_uat.alloc = agx_table_alloc;
+	adev->ctx_uat.ctx = adev;
 	for (i = 0; i < AGX_NR_ARENAS; i++)
 		adev->arena[i] = agx_arenas[i].base;
 
@@ -610,8 +614,8 @@ static int agx_build_context1(struct agx_device *adev)
 	unsigned int i;
 	int ret;
 
-	ret = agx_space_new(&adev->uat, &adev->ctx1_low, 0, AGX_UAT_TOP_LEVEL) ?:
-	      agx_space_new(&adev->uat, &adev->ctx1_high, 0, AGX_UAT_TOP_LEVEL) ?:
+	ret = agx_space_new(&adev->ctx_uat, &adev->ctx1_low, 0, AGX_UAT_TOP_LEVEL) ?:
+	      agx_space_new(&adev->ctx_uat, &adev->ctx1_high, 0, AGX_UAT_TOP_LEVEL) ?:
 	      agx_alloc_at(adev, &adev->ctx1_low, AGX_DIRECTORY, AGX_DIRECTORY_SIZE,
 			   AGX_PROT_GPU_SHARED_RW, (void **)&dir, NULL) ?:
 	      agx_alloc_at(adev, &adev->ctx1_low, AGX_OPERAND_TABLE, AGX_OPERAND_TABLE_SIZE,
