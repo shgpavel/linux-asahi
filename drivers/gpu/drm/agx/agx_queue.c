@@ -160,6 +160,8 @@ static void agx_lease_put(struct agx_job *job)
 	q->usage->nr_leased--;
 	if (q->usage->user)
 		q->usage->user->nr_leased--;
+	if (job->render)
+		q->rlanes->rctx->nr_leased--;
 	if (adev->nr_leased-- == AGX_FLIGHT_MAX)
 		agx_lease_wake(adev);
 	if (--q->holders)
@@ -235,6 +237,8 @@ static void agx_job_finish(struct agx_job *job, int error)
 		job->q->adev->nr_flight--;
 		wake_up(&job->q->adev->flight_wq);
 	}
+	if (job->render)
+		agx_render_put(&job->rargs, &job->rticket);
 	agx_flight_note(job->q->adev);
 	agx_job_uncount(job);
 	agx_lease_put(job);
@@ -812,6 +816,7 @@ static unsigned int agx_park_jobs(struct agx_device *adev, struct list_head *fai
 	list_for_each_entry(job, &adev->flight, flight) {
 		job->hung = false;
 		job->parked = true;
+		job->rticket.held = false;
 	}
 	list_splice_init(&adev->flight, &adev->parked);
 	agx_flight_note(adev);
@@ -1258,6 +1263,29 @@ static struct dma_fence *agx_timed_job(struct agx_job *job)
 	return NULL;
 }
 
+static bool agx_scenes_full(const struct agx_job *job)
+{
+	return job->render && job->q->rlanes->rctx->nr_leased >= AGX_NR_SCENES;
+}
+
+static struct dma_fence *agx_scene_job(struct agx_job *job)
+{
+	struct agx_queue *q = job->q;
+	struct agx_device *adev = q->adev;
+	struct list_head *lists[] = { &adev->flight, &adev->parked };
+	struct agx_job *other;
+	unsigned int i;
+
+	lockdep_assert_held(&adev->flight_lock);
+	if (!agx_scenes_full(job))
+		return NULL;
+	for (i = 0; i < ARRAY_SIZE(lists); i++)
+		list_for_each_entry(other, lists[i], flight)
+			if (other->render && other->q->rlanes->rctx == q->rlanes->rctx)
+				return dma_fence_get(other->done);
+	return NULL;
+}
+
 static struct dma_fence *agx_prepare_job(struct drm_sched_job *sj, struct drm_sched_entity *e)
 {
 	struct agx_job *job = container_of(sj, struct agx_job, base);
@@ -1273,11 +1301,19 @@ static struct dma_fence *agx_prepare_job(struct drm_sched_job *sj, struct drm_sc
 		return wait;
 	for (;;) {
 		spin_lock(&adev->flight_lock);
-		if (agx_lease_get(adev, q)) {
+		wait = agx_scene_job(job);
+		if (wait) {
+			spin_unlock(&adev->flight_lock);
+			kfree(f);
+			return wait;
+		}
+		if (!agx_scenes_full(job) && agx_lease_get(adev, q)) {
 			q->holders++;
 			q->usage->nr_leased++;
 			if (q->usage->user)
 				q->usage->user->nr_leased++;
+			if (job->render)
+				q->rlanes->rctx->nr_leased++;
 			adev->nr_leased++;
 			job->leased = true;
 			spin_unlock(&adev->flight_lock);

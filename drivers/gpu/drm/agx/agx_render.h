@@ -38,6 +38,8 @@ struct agx_rctx {
 	struct agx_pool pool;
 	u32 counted;
 	u32 next_scene;
+	unsigned int nr_leased;
+	DECLARE_BITMAP(scenes, AGX_NR_SCENES);
 	u32 blocks;
 	u32 backed;
 	u32 max_blocks;
@@ -91,6 +93,7 @@ struct agx_rticket {
 	u32 heads[2];
 	u32 epochs[2];
 	u32 scene;
+	bool held;
 };
 
 struct agx_rstate {
@@ -128,6 +131,7 @@ int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratc
 int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struct agx_rticket *t);
 void agx_render_span(const struct agx_rticket *t, u64 *start, u64 *end);
 u64 agx_render_busy(const struct agx_rticket *t, unsigned int stage);
+void agx_render_put(const struct agx_rargs *a, struct agx_rticket *t);
 bool agx_render_released(struct agx_device *adev, const struct agx_rargs *a,
 			 const struct agx_rticket *t, struct agx_rstate *s);
 bool agx_render_fetched(struct agx_device *adev, const struct agx_rargs *a,

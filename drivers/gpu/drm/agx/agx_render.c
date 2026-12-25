@@ -392,6 +392,7 @@ static void agx_rctx_restart(struct agx_device *adev, struct agx_rctx *c, struct
 {
 	c->counted = 0;
 	c->next_scene = 0;
+	bitmap_zero(c->scenes, AGX_NR_SCENES);
 	c->initialized = false;
 	agx_pool_restart(adev, &c->pool);
 	agx_rctx_tvb_state(adev, c, f);
@@ -933,14 +934,21 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 	u32 slot = l->next_work % AGX_RENDER_WORKS;
 	struct agx_rwork *w = &l->work[slot];
 	void *meta = l->meta + slot * AGX_META_SIZE;
-	u32 n = l->published, entries[2][4], count[2] = {}, s, k;
+	u32 n = l->published, entries[2][4], count[2] = {}, s, k, scene;
 	u64 shared_va = w->va + AGX_RW_PRIVATE;
 	struct agx_render_hw hw;
 	struct agx_render job;
 	int ret;
 
 	mutex_lock(&adev->render_lock);
-	agx_render_job(&job, &a->cmd, l, c->next_scene % AGX_NR_SCENES, slot, a->exclusive);
+	scene = find_next_zero_bit(c->scenes, AGX_NR_SCENES, c->next_scene);
+	if (scene >= AGX_NR_SCENES)
+		scene = find_first_zero_bit(c->scenes, AGX_NR_SCENES);
+	if (scene >= AGX_NR_SCENES) {
+		ret = -EBUSY;
+		goto out;
+	}
+	agx_render_job(&job, &a->cmd, l, scene, slot, a->exclusive);
 	agx_render_hw(adev, a, w, &job, n, &hw);
 	ret = ops->render_check(&job, &hw);
 	if (ret)
@@ -965,6 +973,10 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 	ops->fragment_work(w->work + AGX_RW_FRAGMENT, &job, &hw);
 	ops->ta_microsequence(w->work + AGX_RW_TA_MSQ, &hw);
 	ops->fragment_microsequence(w->work + AGX_RW_FRAGMENT_MSQ, &hw);
+	if (!c->initialized) {
+		ops->ta_prelude(w->work + AGX_RW_TA_PRELUDE, &hw, c->blocks);
+		entries[0][count[0]++] = AGX_RW_TA_PRELUDE;
+	}
 	for (s = 0; s < 2; s++) {
 		const struct agx_stage_va *st = s ? &hw.fragment : &hw.ta;
 		u32 base = s ? AGX_RW_FRAGMENT_PRELUDE : AGX_RW_TA_PRELUDE;
@@ -978,10 +990,6 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 			ops->dependency(w->work + item, &wait);
 			entries[s][count[s]++] = item;
 		}
-	}
-	if (!c->initialized) {
-		ops->ta_prelude(w->work + AGX_RW_TA_PRELUDE, &hw, c->blocks);
-		entries[0][count[0]++] = AGX_RW_TA_PRELUDE;
 	}
 	entries[0][count[0]++] = AGX_RW_TA;
 	ops->fragment_prelude(w->work + AGX_RW_FRAGMENT_PRELUDE, &hw);
@@ -1015,7 +1023,9 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 	t->stamps[0] = hw.ta.stamp;
 	t->stamps[1] = hw.fragment.stamp;
 	t->work = w;
-	t->scene = job.scene;
+	t->scene = scene;
+	t->held = true;
+	set_bit(scene, c->scenes);
 	adev->render_count++;
 
 	for (s = 2; s-- > 0;) {
@@ -1052,7 +1062,7 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 	l->fragment.waitable = true;
 	l->next_work++;
 	l->published++;
-	c->next_scene++;
+	c->next_scene = (scene + 1) % AGX_NR_SCENES;
 	c->initialized = true;
 	ret = agx_doorbell(adev, ops->work_kick(AGX_LANE_PRIORITY, AGX_STAGE_TA));
 out:
@@ -1072,6 +1082,13 @@ u64 agx_render_busy(const struct agx_rticket *t, unsigned int stage)
 	u64 start = agx_rd64(times), end = agx_rd64(times + 8);
 
 	return agx_elapsed_ns(start, end);
+}
+
+void agx_render_put(const struct agx_rargs *a, struct agx_rticket *t)
+{
+	if (t->held)
+		clear_bit(t->scene, a->lanes->rctx->scenes);
+	t->held = false;
 }
 
 bool agx_render_released(struct agx_device *adev, const struct agx_rargs *a,
@@ -1378,6 +1395,7 @@ static int agx_rdr_run(struct agx_device *adev, const struct agx_rargs *a)
 		}
 		usleep_range(500, 1000);
 	}
+	agx_render_put(a, &t);
 	dev_info(adev->dev, "firmware retired render %u in %lld ms\n", a->lanes->published - 1,
 		 ktime_ms_delta(ktime_get(), start));
 	return 0;
