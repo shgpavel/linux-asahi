@@ -506,7 +506,7 @@ int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 	l->last = t->stamp;
 	l->waitable = true;
 	adev->cdm_count = count;
-	ret = agx_doorbell(adev, ops->work_kick(AGX_LANE_PRIORITY, AGX_STAGE_COMPUTE));
+	ret = agx_doorbell(adev, ops->work_kick(AGX_LANE_PRIORITY, AGX_STAGE_COMPUTE)) ? -EIO : 0;
 out:
 	mutex_unlock(&adev->cdm_lock);
 	return ret;

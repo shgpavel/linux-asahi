@@ -188,6 +188,8 @@ struct agx_device {
 	struct agx_grow_req grows[AGX_GROW_QUEUE];
 	struct work_struct recovery_work;
 	struct list_head parked;
+	struct agx_job *publishing;
+	bool publish_missed;
 	struct list_head users;
 	spinlock_t users_lock;
 	atomic64_t room_taken;

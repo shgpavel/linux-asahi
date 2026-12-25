@@ -51,7 +51,11 @@ MODULE_PARM_DESC(job_timeout_ms, "a job counts as hung when no job of its kind, 
 
 static unsigned int settle_us = 150;
 module_param(settle_us, uint, 0644);
-MODULE_PARM_DESC(settle_us, "microseconds between the end of a render and its fence, in which a GPU stop makes it run again; only in the ten minutes after a stop (default 150)");
+MODULE_PARM_DESC(settle_us, "microseconds after its end that a render's data needs to reach memory; its fence waits for them and for all jobs that other programs had on the GPU by then, only in the ten minutes after a stop (default 150)");
+
+static unsigned int settle_near_us = 20000;
+module_param(settle_near_us, uint, 0644);
+MODULE_PARM_DESC(settle_near_us, "longest wait for the jobs of other programs in the ten seconds after a stop, in microseconds (default 20000); later it is 1000");
 
 bool agx_dump_on_timeout;
 module_param_named(dump_on_timeout, agx_dump_on_timeout, bool, 0644);
@@ -74,6 +78,8 @@ MODULE_PARM_DESC(queue_depth, "jobs in flight per queue for queues created after
 #define AGX_STRIKES_MAX	3
 #define AGX_STRIKES_AGE	(600 * HZ)
 #define AGX_SETTLE_AGE	(600 * HZ)
+#define AGX_SETTLE_NEAR	(10 * HZ)
+#define AGX_SETTLE_FAR_US	1000
 #define AGX_TRIAL_MS	500
 #define AGX_TRIAL_RENDER_MS	3000
 #define AGX_TRIAL_USER	(20 * HZ)
@@ -658,43 +664,76 @@ static bool agx_stop_begun(struct agx_device *adev)
 	       ops->recovery_count(adev->status_b) != READ_ONCE(adev->recovery_handled);
 }
 
+static void agx_see_finished(struct agx_device *adev)
+{
+	struct agx_job *job;
+	u64 start, end, now;
+
+	lockdep_assert_held(&adev->flight_lock);
+	list_for_each_entry_reverse(job, &adev->flight, flight) {
+		if (job->seen_ns || job->victim || !agx_job_complete(adev, job))
+			continue;
+		agx_job_span(job, &start, &end);
+		now = agx_now_ns();
+		job->seen_ns = now;
+		job->end_ns = end && end < now ? end : now;
+	}
+}
+
+static bool agx_others_run(struct agx_device *adev, const struct agx_usage *own, u64 since)
+{
+	struct agx_job *job = adev->publishing;
+
+	if (job && job->q->usage != own && job->published_ns < since)
+		return true;
+	list_for_each_entry(job, &adev->flight, flight)
+		if (!job->seen_ns && job->q->usage != own && job->published_ns < since)
+			return true;
+	return false;
+}
+
 static u64 agx_settle_left(struct agx_job *render, u64 now)
 {
 	struct agx_device *adev = render->q->adev;
-	u64 at;
+	u64 safe = render->end_ns + READ_ONCE(settle_us) * NSEC_PER_USEC, last = render->seen_ns;
+	unsigned long stopped;
 
-	if (!render->seen_ns)
-		render->seen_ns = now;
-	at = render->seen_ns;
-	if (READ_ONCE(adev->recoveries)) {
-		smp_rmb();
-		if (time_before(jiffies, READ_ONCE(adev->stopped_at) + AGX_SETTLE_AGE))
-			at += READ_ONCE(settle_us) * NSEC_PER_USEC;
-	}
-	return now < at ? at - now : 0;
+	if (!READ_ONCE(adev->recoveries))
+		return 0;
+	smp_rmb();
+	stopped = READ_ONCE(adev->stopped_at);
+	if (time_after_eq(jiffies, stopped + AGX_SETTLE_AGE))
+		return 0;
+	if (now < safe)
+		return safe - now;
+	if (!agx_others_run(adev, render->q->usage, safe))
+		return 0;
+	if (time_before(jiffies, stopped + AGX_SETTLE_NEAR))
+		last += READ_ONCE(settle_near_us) * NSEC_PER_USEC;
+	else
+		last += AGX_SETTLE_FAR_US * NSEC_PER_USEC;
+	return now < last ? last - now : 0;
 }
 
 static bool agx_job_accept(struct agx_device *adev, struct agx_job *job, u64 now)
 {
-	bool renders = false;
 	struct agx_job *prev;
-	u64 left = 0;
+	u64 left;
 
 	lockdep_assert_held(&adev->flight_lock);
-	if (job->victim || !agx_job_complete(adev, job))
+	if (job->victim || !job->seen_ns)
 		return false;
 	job->hung = false;
 	list_for_each_entry(prev, &adev->flight, flight) {
-		if (prev->q == job->q && prev->render &&
-		    (prev == job || agx_job_complete(adev, prev))) {
-			renders = true;
-			left = max3(left, agx_settle_left(prev, now), (u64)(prev != job));
-		}
 		if (prev == job)
 			break;
+		if (prev->q == job->q && ((prev->render && (prev->seen_ns || job->render)) ||
+					  agx_job_behind(job, prev)))
+			return false;
 	}
-	if (!renders)
+	if (!job->render)
 		return true;
+	left = agx_settle_left(job, now);
 	rmb();
 	if (agx_stop_begun(adev))
 		return false;
@@ -743,7 +782,10 @@ static void agx_done_work(struct work_struct *work)
 		WRITE_ONCE(adev->wedged, true);
 	agx_drain_rx(adev);
 	crashed = READ_ONCE(adev->crashed) || READ_ONCE(adev->wedged);
+	if (adev->publishing)
+		adev->publish_missed = true;
 	adev->settle_ns = U64_MAX;
+	agx_see_finished(adev);
 	now = agx_now_ns();
 	list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
 		if (crashed)
@@ -943,10 +985,12 @@ static void agx_suspect(struct agx_queue *q, bool stuck)
 static void agx_reap_stopped(struct agx_device *adev, bool fault)
 {
 	struct agx_job *job, *tmp;
-	u64 now = agx_now_ns();
+	u64 now;
 
+	agx_see_finished(adev);
+	now = agx_now_ns();
 	list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
-		if (job->victim || !agx_job_complete(adev, job))
+		if (job->victim || !job->seen_ns)
 			continue;
 		if (fault)
 			agx_note_user(adev, job->q->usage);
@@ -1814,12 +1858,25 @@ static int agx_job_repark(struct agx_job *job)
 	return 0;
 }
 
+static void agx_published(struct agx_device *adev)
+{
+	lockdep_assert_held(&adev->flight_lock);
+	adev->publishing = NULL;
+	if (adev->publish_missed)
+		agx_uapi_kick(adev);
+	adev->publish_missed = false;
+}
+
 static int agx_job_publish(struct agx_job *job)
 {
 	struct agx_queue *q = job->q;
 	struct agx_device *adev = q->adev;
 	int ret;
 
+	spin_lock(&adev->flight_lock);
+	job->published_ns = agx_now_ns();
+	adev->publishing = job;
+	spin_unlock(&adev->flight_lock);
 	agx_job_deps(job);
 	if (job->render) {
 		ret = agx_render_publish(adev, &job->rargs, &job->rticket);
@@ -1828,18 +1885,18 @@ static int agx_job_publish(struct agx_job *job)
 		ret = agx_cdm_publish(adev, &job->args, &job->ticket);
 	}
 	if (ret) {
+		if (ret != -EINVAL && ret != -EBUSY)
+			WRITE_ONCE(adev->wedged, true);
+		spin_lock(&adev->flight_lock);
+		agx_published(adev);
+		spin_unlock(&adev->flight_lock);
 		dev_err_ratelimited(adev->dev, "cannot publish a %s job: %d%s\n",
 				    job->render ? "render" : "compute", ret,
 				    ret == -EINVAL ? "" : ret == -EBUSY ? "; resetting the GPU" :
 				    "; the GPU stays down");
-		if (ret == -EBUSY)
-			return agx_job_repark(job);
-		if (ret != -EINVAL)
-			WRITE_ONCE(adev->wedged, true);
-		return ret;
+		return ret == -EBUSY ? agx_job_repark(job) : ret;
 	}
 	job->since = jiffies;
-	job->published_ns = agx_now_ns();
 	job->seen_ns = 0;
 	job->passed = false;
 	job->tiled = false;
@@ -1849,6 +1906,7 @@ static int agx_job_publish(struct agx_job *job)
 	job->parked = false;
 	job->victim = false;
 	list_move_tail(&job->flight, &adev->flight);
+	agx_published(adev);
 	agx_flight_note(adev);
 	spin_unlock(&adev->flight_lock);
 	queue_delayed_work(adev->done_wq, &adev->done_work, msecs_to_jiffies(AGX_POLL_MS));

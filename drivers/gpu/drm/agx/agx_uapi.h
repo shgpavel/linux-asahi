@@ -170,6 +170,7 @@ struct agx_job {
 	bool tiled;
 	u64 published_ns;
 	u64 seen_ns;
+	u64 end_ns;
 	bool counted;
 	bool done_init;
 	bool hung;

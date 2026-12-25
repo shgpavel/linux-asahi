@@ -1089,7 +1089,7 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 	l->published++;
 	c->next_scene = (scene + 1) % AGX_NR_SCENES;
 	c->initialized = true;
-	ret = agx_doorbell(adev, ops->work_kick(AGX_LANE_PRIORITY, AGX_STAGE_TA));
+	ret = agx_doorbell(adev, ops->work_kick(AGX_LANE_PRIORITY, AGX_STAGE_TA)) ? -EIO : 0;
 out:
 	mutex_unlock(&adev->render_lock);
 	return ret;
