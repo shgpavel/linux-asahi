@@ -448,6 +448,14 @@ void fw27_opening_control(void *out, const struct agx_flist_va *va)
 	c[1].open_enable = cpu_to_le32(1);
 }
 
+void fw27_control_nop(void *out)
+{
+	struct fw27_control *c = out;
+
+	memset(c, 0, sizeof(*c));
+	c->opcode = cpu_to_le32(FW27_CTRL_NOP);
+}
+
 void fw27_destroy_context(void *out, u64 context, const u8 state[AGX_NR_CONTEXT_STATE])
 {
 	struct fw27_control *c = out;

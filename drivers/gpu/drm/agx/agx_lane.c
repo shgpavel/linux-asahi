@@ -34,7 +34,6 @@
 #define AGX_WORK_TIMES		0x80
 #define AGX_LANE_JOBS		0x100
 #define AGX_LANE_CONTEXT	0x140
-#define AGX_LANE_CONTROL_MAX	0x40
 #define AGX_CLIENT_SCRATCH	AGX_UAT_PAGE
 #define AGX_CLIENT_MARKER	(AGX_CLIENT_SCRATCH + AGX_CDM_SCRATCH_SIZE)
 
@@ -132,7 +131,7 @@ void agx_lane_retire(struct agx_device *adev, const struct agx_lane *l)
 int agx_lane_destroy_context(struct agx_device *adev, const struct agx_lane *l, u32 *target)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
-	u8 state[AGX_NR_CONTEXT_STATE], msg[AGX_LANE_CONTROL_MAX];
+	u8 state[AGX_NR_CONTEXT_STATE], msg[AGX_CONTROL_MSG_MAX];
 	int ret;
 
 	if (adev->fw->sizes->control_msg > sizeof(msg))

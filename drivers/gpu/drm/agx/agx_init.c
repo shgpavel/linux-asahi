@@ -712,45 +712,107 @@ int agx_control(struct agx_device *adev)
 }
 
 #define AGX_CONTROL_ROOM_MS	1000
+#define AGX_CONTROL_BUSY	192
+#define AGX_CONTROL_BUSY_MS	500
 
-int agx_control_post(struct agx_device *adev, const void *msg, u32 *target)
+static int agx_control_write(struct agx_device *adev, const void *msg, u32 *target)
 {
 	const struct agx_fw_sizes *sz = adev->fw->sizes;
 	u32 entries = sz->control_ring / sz->control_msg;
-	unsigned long end = jiffies + msecs_to_jiffies(AGX_CONTROL_ROOM_MS);
 	u32 read, done, tail, next;
+
+	lockdep_assert_held(&adev->control_lock);
+	agx_control_cursors(adev, &read, &done, &tail);
+	next = (tail + 1) % entries;
+	if (tail >= entries || read >= entries || done >= entries || next == read || next == done)
+		return -EBUSY;
+	memcpy(adev->control_ring + tail * sz->control_msg, msg, sz->control_msg);
+	WRITE_ONCE(adev->control_epoch, adev->control_epoch + 1);
+	wmb();
+	writel(next, adev->sgx + AGX_CURSOR_TAIL_MMIO + AGX_CURSOR_CONTROL_TAIL);
+	if (target)
+		*target = adev->control_epoch;
+	return agx_doorbell(adev, adev->fw->ops->control_kick());
+}
+
+int agx_control_post(struct agx_device *adev, const void *msg, u32 *target)
+{
+	unsigned long end = jiffies + msecs_to_jiffies(AGX_CONTROL_ROOM_MS);
 	int ret;
 
 	mutex_lock(&adev->control_lock);
-	for (;;) {
-		agx_control_cursors(adev, &read, &done, &tail);
-		next = (tail + 1) % entries;
-		if (tail < entries && read < entries && done < entries && next != read &&
-		    next != done)
-			break;
-		ret = target && READ_ONCE(adev->recovery_event) ? -EAGAIN : -EBUSY;
+	while ((ret = agx_control_write(adev, msg, target)) == -EBUSY) {
+		if (target && READ_ONCE(adev->recovery_event))
+			ret = -EAGAIN;
 		if (ret == -EAGAIN || READ_ONCE(adev->crashed) || time_after(jiffies, end)) {
-			dev_err_ratelimited(adev->dev, "control ring cursors %u/%u/%u leave no room\n",
-					    read, done, tail);
-			goto out;
+			dev_err_ratelimited(adev->dev, "the control ring has no room\n");
+			break;
 		}
 		usleep_range(200, 500);
 	}
-	memcpy(adev->control_ring + tail * sz->control_msg, msg, sz->control_msg);
-	wmb();
-	writel(next, adev->sgx + AGX_CURSOR_TAIL_MMIO + AGX_CURSOR_CONTROL_TAIL);
-	WRITE_ONCE(adev->control_epoch, adev->control_epoch + 1);
-	if (target)
-		*target = adev->control_epoch;
-	ret = agx_doorbell(adev, adev->fw->ops->control_kick());
-out:
 	mutex_unlock(&adev->control_lock);
 	return ret;
+}
+
+int agx_control_rekick(struct agx_device *adev)
+{
+	u32 read, done, tail;
+
+	agx_control_cursors(adev, &read, &done, &tail);
+	return read == tail ? 0 : agx_doorbell(adev, adev->fw->ops->control_kick());
 }
 
 static bool agx_control_reached(u32 now, u32 cursor, u32 target, u32 entries)
 {
 	return cursor < entries && (s32)(now - (now - cursor) % entries - target) >= 0;
+}
+
+int agx_control_stop(struct agx_device *adev, u64 stop)
+{
+	const struct agx_fw_sizes *sz = adev->fw->sizes;
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	u32 entries = sz->control_ring / sz->control_msg, read, done, tail, left, i;
+	u8 msg[AGX_CONTROL_MSG_MAX];
+	unsigned long flags, end;
+	bool sent = false;
+	int ret;
+
+	lockdep_assert_held(&adev->control_lock);
+	if (sz->control_msg > sizeof(msg) || entries <= AGX_CONTROL_BUSY)
+		return -EINVAL;
+	agx_control_cursors(adev, &read, &done, &tail);
+	if (tail >= entries || read != tail || done != tail)
+		return -EAGAIN;
+	ops->control_nop(msg);
+	for (i = 0; i < AGX_CONTROL_BUSY; i++)
+		memcpy(adev->control_ring + (tail + i) % entries * sz->control_msg, msg,
+		       sz->control_msg);
+	WRITE_ONCE(adev->control_epoch, adev->control_epoch + AGX_CONTROL_BUSY);
+	wmb();
+	writel((tail + AGX_CONTROL_BUSY) % entries,
+	       adev->sgx + AGX_CURSOR_TAIL_MMIO + AGX_CURSOR_CONTROL_TAIL);
+	ret = agx_doorbell(adev, ops->control_kick());
+	end = jiffies + msecs_to_jiffies(AGX_CONTROL_BUSY_MS);
+	while (!ret) {
+		local_irq_save(flags);
+		agx_control_cursors(adev, &read, &done, &tail);
+		left = (tail + entries - read) % entries;
+		if (left < AGX_CONTROL_BUSY && left >= AGX_CONTROL_BUSY / 2) {
+			ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL, stop, NULL, true);
+			sent = !ret;
+		}
+		local_irq_restore(flags);
+		if (sent)
+			return 0;
+		if (left < AGX_CONTROL_BUSY / 2 || READ_ONCE(adev->crashed) ||
+		    ops->recovery_state(adev->status_b) == AGX_RECOVERY_STOPPED)
+			return -EAGAIN;
+		if (!ret && time_after(jiffies, end))
+			return -ETIMEDOUT;
+		if (!ret)
+			usleep_range(5, 10);
+	}
+	return ret;
 }
 
 int agx_control_wait(struct agx_device *adev, u32 target, unsigned int ms)

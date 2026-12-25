@@ -35,6 +35,7 @@ static inline struct fw27_le56 fw27_le56(u64 v)
 #define FW27_VA_WINDOW_LIMIT	0xe00000
 #define FW27_MCC_SIZE		0x18000
 
+#define FW27_CTRL_NOP		0x03
 #define FW27_CTRL_GROW		0x08
 #define FW27_CTRL_DESTROY	0x13
 #define FW27_CTRL_INIT		0x15
@@ -1095,7 +1096,6 @@ u32 fw27_recovery_fault(const void *status_b);
 bool fw27_recovery_victim(const void *status_b, u32 i, struct agx_victim *v);
 u64 fw27_recovery_stop(u64 count);
 void fw27_recovery_rebuild(void *status_b);
-bool fw27_powered(const void *power);
 bool fw27_soft_faults(void);
 void fw27_recovery_clear(void *const *subpipe);
 u32 fw27_notifier_pending(const void *notifier);
@@ -1105,6 +1105,7 @@ void fw27_map_notify(void *status_b, u64 state, u64 ring);
 void fw27_opening_flist(void *out, const struct agx_flist_va *va);
 void fw27_opening_control(void *out, const struct agx_flist_va *va);
 bool fw27_context_state(const void *context, u8 state[AGX_NR_CONTEXT_STATE]);
+void fw27_control_nop(void *out);
 void fw27_destroy_context(void *out, u64 context, const u8 state[AGX_NR_CONTEXT_STATE]);
 void fw27_grow_reply(void *out, const struct agx_grow_req *r, bool grown);
 

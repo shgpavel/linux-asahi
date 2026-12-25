@@ -40,8 +40,9 @@
 #define AGX_RECOVERY_SHOWN	8
 #define AGX_RECOVERY_ROUNDS	512
 #define AGX_QUIESCE_MS		2000
-#define AGX_POWER_OFF_MS	500
-#define AGX_POWER_OFF_SETTLE_US	2000
+#define AGX_SETTLE_MS		500
+#define AGX_SETTLE_TRIES	100
+#define AGX_KICKS_MS		20
 
 static unsigned int job_timeout_ms = 10000;
 module_param(job_timeout_ms, uint, 0644);
@@ -1003,11 +1004,70 @@ static void agx_channels_show(struct agx_device *adev)
 	}
 }
 
+static bool agx_kicks_read(struct agx_device *adev)
+{
+	static const u32 stages[] = { AGX_STAGE_TA, AGX_STAGE_FRAGMENT, AGX_STAGE_COMPUTE };
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(stages); i++) {
+		u32 off = AGX_CURSOR_DONE_MMIO + agx_cursor_done(AGX_LANE_PRIORITY, stages[i]);
+		u32 tail = readl(adev->sgx + AGX_CURSOR_TAIL_MMIO +
+				 agx_cursor_tail(AGX_LANE_PRIORITY, stages[i]));
+
+		if (readl(adev->sgx + off) != tail || readl(adev->sgx + off + 8) != tail)
+			return false;
+	}
+	return true;
+}
+
+static int agx_stop_firmware(struct agx_device *adev, bool forced, bool *took)
+{
+	const struct agx_fw_ops *ops = adev->fw->ops;
+	unsigned long end = jiffies + msecs_to_jiffies(AGX_SETTLE_MS);
+	unsigned long kicks = jiffies + msecs_to_jiffies(AGX_KICKS_MS);
+	unsigned int late = 0;
+	u64 count, now;
+	int ret;
+
+	lockdep_assert_held(&adev->control_lock);
+	spin_lock(&adev->flight_lock);
+	adev->recovery_forced = false;
+	spin_unlock(&adev->flight_lock);
+	for (;;) {
+		count = ops->recovery_count(adev->status_b);
+		rmb();
+		if (ops->recovery_state(adev->status_b) == AGX_RECOVERY_STOPPED) {
+			spin_lock(&adev->flight_lock);
+			adev->recovery_forced |= forced;
+			spin_unlock(&adev->flight_lock);
+			return 0;
+		}
+		ret = -EAGAIN;
+		if (agx_kicks_read(adev) || time_after(jiffies, kicks))
+			ret = agx_control_stop(adev, ops->recovery_stop(count));
+		if (!ret)
+			break;
+		if (ret != -EAGAIN || READ_ONCE(adev->crashed) ||
+		    (time_after(jiffies, end) && ++late > AGX_SETTLE_TRIES)) {
+			dev_info_ratelimited(adev->dev, "the GPU's firmware does not take its messages (%d); resetting the GPU anyway\n",
+					     ret);
+			ret = agx_doorbell(adev, ops->recovery_stop(count));
+			break;
+		}
+		usleep_range(50, 100);
+	}
+	*took = true;
+	return ret ?: read_poll_timeout(ops->recovery_count, now, now != count, 50,
+					AGX_RECOVERY_STOP_MS * USEC_PER_MSEC, false, adev->status_b) ?:
+	       agx_recovery_wait(adev, AGX_RECOVERY_STOPPED, AGX_RECOVERY_STOP_MS);
+}
+
 static int agx_stop(struct agx_device *adev, bool *took)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
-	u64 event, count, now;
 	bool hang, forced;
+	u64 event;
+	int ret;
 
 	*took = false;
 	spin_lock(&adev->flight_lock);
@@ -1023,15 +1083,10 @@ static int agx_stop(struct agx_device *adev, bool *took)
 		return agx_recovery_wait(adev, AGX_RECOVERY_STOPPED, AGX_RECOVERY_STOP_MS);
 	if (!hang && !forced)
 		return -EAGAIN;
-	*took = true;
-	spin_lock(&adev->flight_lock);
-	adev->recovery_forced = false;
-	spin_unlock(&adev->flight_lock);
-	count = ops->recovery_count(adev->status_b);
-	return agx_doorbell(adev, ops->recovery_stop(count)) ?:
-	       read_poll_timeout(ops->recovery_count, now, now != count, 50,
-				 AGX_RECOVERY_STOP_MS * USEC_PER_MSEC, false, adev->status_b) ?:
-	       agx_recovery_wait(adev, AGX_RECOVERY_STOPPED, AGX_RECOVERY_STOP_MS);
+	mutex_lock(&adev->control_lock);
+	ret = agx_stop_firmware(adev, forced, took);
+	mutex_unlock(&adev->control_lock);
+	return ret;
 }
 
 static int agx_resume(struct agx_device *adev)
@@ -1091,13 +1146,14 @@ static int agx_recover_once(struct agx_device *adev)
 		parked = agx_park_jobs(adev, &failures);
 	} else if (!ret) {
 		victims = agx_mark_victims(adev, culprit, reason);
+		adev->recovery_forced |= took;
 	}
 	spin_unlock(&adev->flight_lock);
 	if (!ret) {
 		WRITE_ONCE(adev->recovery_handled, ops->recovery_count(adev->status_b));
 		if (host)
 			agx_reset_state(adev);
-		ret = agx_resume(adev);
+		ret = agx_resume(adev) ?: agx_control_rekick(adev);
 	}
 	if (ret)
 		dev_err(adev->dev, "GPU recovery failed (%d, %s stop, count %llu, state %u); the GPU stays down until reboot\n",
@@ -1277,7 +1333,7 @@ static bool agx_run_parked(struct agx_device *adev)
 static void agx_quiesce(struct agx_device *adev)
 {
 	unsigned long end = jiffies + msecs_to_jiffies(AGX_QUIESCE_MS);
-	bool idle, stopped, on;
+	bool idle, stopped;
 
 	for (;;) {
 		spin_lock(&adev->flight_lock);
@@ -1291,16 +1347,9 @@ static void agx_quiesce(struct agx_device *adev)
 		agx_uapi_kick(adev);
 		usleep_range(1000, 2000);
 	}
-	if (!idle) {
+	if (!idle)
 		dev_info_ratelimited(adev->dev, "jobs still in flight after %u ms; resetting the GPU anyway\n",
 			 AGX_QUIESCE_MS);
-		return;
-	}
-	if (read_poll_timeout(adev->fw->ops->powered, on, !on, 100,
-			      AGX_POWER_OFF_MS * USEC_PER_MSEC, false, adev->power))
-		dev_info_ratelimited(adev->dev, "the idle GPU is still powered after %u ms; resetting it anyway\n",
-			 AGX_POWER_OFF_MS);
-	usleep_range(AGX_POWER_OFF_SETTLE_US, 2 * AGX_POWER_OFF_SETTLE_US);
 }
 
 static void agx_queues_wake(struct agx_device *adev)
@@ -1877,10 +1926,12 @@ static bool agx_queue_leave(struct agx_device *adev, struct agx_queue *q)
 			break;
 		ret = 0;
 		while (next < ARRAY_SIZE(owners)) {
+			u32 before = target;
+
 			ret = owners[next] ? agx_lane_destroy_context(adev, owners[next], &target) : 0;
+			posted |= target != before;
 			if (ret < 0)
 				break;
-			posted |= ret;
 			next++;
 		}
 		if (ret >= 0)

@@ -231,8 +231,11 @@ extern bool agx_dump_on_timeout;
 
 int agx_boot(struct agx_device *adev, enum agx_stop stop);
 int agx_init(struct agx_device *adev);
+#define AGX_CONTROL_MSG_MAX	0x40
 int agx_control(struct agx_device *adev);
 int agx_control_post(struct agx_device *adev, const void *msg, u32 *target);
+int agx_control_rekick(struct agx_device *adev);
+int agx_control_stop(struct agx_device *adev, u64 stop);
 int agx_control_wait(struct agx_device *adev, u32 target, unsigned int ms);
 int agx_flist(struct agx_device *adev);
 int agx_barrier(struct agx_device *adev);
