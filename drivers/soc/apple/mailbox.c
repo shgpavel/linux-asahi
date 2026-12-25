@@ -193,6 +193,14 @@ static int apple_mbox_try_send(struct apple_mbox *mbox, const struct apple_mbox_
 	return 0;
 }
 
+int apple_mbox_send_now(struct apple_mbox *mbox, const struct apple_mbox_msg msg)
+{
+	u32 ctrl;
+
+	return apple_mbox_try_send(mbox, msg, &ctrl);
+}
+EXPORT_SYMBOL(apple_mbox_send_now);
+
 int apple_mbox_send(struct apple_mbox *mbox, const struct apple_mbox_msg msg,
 		    bool atomic)
 {

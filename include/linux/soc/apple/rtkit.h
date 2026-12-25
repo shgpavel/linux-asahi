@@ -181,6 +181,17 @@ int apple_rtkit_send_message(struct apple_rtkit *rtk, u8 ep, u64 message,
 			     struct completion *completion, bool atomic);
 
 /*
+ * Send a message to the given endpoint right now or not at all. Never waits
+ * and can be called from atomic context.
+ * Returns -EBUSY if the hardware FIFO is full.
+ *
+ * @rtk:            RTKit reference
+ * @ep:             target endpoint
+ * @message:        message to be sent
+ */
+int apple_rtkit_send_message_now(struct apple_rtkit *rtk, u8 ep, u64 message);
+
+/*
  * Process incoming messages in atomic context.
  * This only guarantees that messages arrive as far as the recv_message_early
  * callback; drivers expecting to handle incoming messages synchronously

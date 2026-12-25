@@ -649,14 +649,8 @@ static void apple_rtkit_rx(struct apple_mbox *mbox, struct apple_mbox_msg msg,
 	queue_work(rtk->wq, &work->work);
 }
 
-int apple_rtkit_send_message(struct apple_rtkit *rtk, u8 ep, u64 message,
-			     struct completion *completion, bool atomic)
+static int apple_rtkit_can_send(struct apple_rtkit *rtk, u8 ep)
 {
-	struct apple_mbox_msg msg = {
-		.msg0 = message,
-		.msg1 = ep,
-	};
-
 	if (rtk->crashed) {
 		dev_warn(rtk->dev,
 			 "RTKit: Device is crashed, cannot send message\n");
@@ -677,9 +671,39 @@ int apple_rtkit_send_message(struct apple_rtkit *rtk, u8 ep, u64 message,
 	 */
 	dma_wmb();
 
+	return 0;
+}
+
+int apple_rtkit_send_message(struct apple_rtkit *rtk, u8 ep, u64 message,
+			     struct completion *completion, bool atomic)
+{
+	struct apple_mbox_msg msg = {
+		.msg0 = message,
+		.msg1 = ep,
+	};
+	int ret;
+
+	ret = apple_rtkit_can_send(rtk, ep);
+	if (ret)
+		return ret;
 	return apple_mbox_send(rtk->mbox, msg, atomic);
 }
 EXPORT_SYMBOL_GPL(apple_rtkit_send_message);
+
+int apple_rtkit_send_message_now(struct apple_rtkit *rtk, u8 ep, u64 message)
+{
+	struct apple_mbox_msg msg = {
+		.msg0 = message,
+		.msg1 = ep,
+	};
+	int ret;
+
+	ret = apple_rtkit_can_send(rtk, ep);
+	if (ret)
+		return ret;
+	return apple_mbox_send_now(rtk->mbox, msg);
+}
+EXPORT_SYMBOL_GPL(apple_rtkit_send_message_now);
 
 int apple_rtkit_poll(struct apple_rtkit *rtk)
 {
