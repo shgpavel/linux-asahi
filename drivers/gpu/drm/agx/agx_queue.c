@@ -1079,19 +1079,22 @@ static bool agx_kicks_read(struct agx_device *adev)
 	return true;
 }
 
-static int agx_stop_firmware(struct agx_device *adev, bool forced, bool *took)
+static int agx_stop_firmware(struct agx_device *adev, bool *took)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
 	unsigned long end = jiffies + msecs_to_jiffies(AGX_SETTLE_MS);
 	unsigned long kicks = jiffies + msecs_to_jiffies(AGX_KICKS_MS);
 	unsigned int late = 0;
-	u64 count, now;
+	bool forced;
+	u64 count;
 	int ret;
 
 	lockdep_assert_held(&adev->control_lock);
 	spin_lock(&adev->flight_lock);
+	forced = adev->recovery_forced;
 	adev->recovery_forced = false;
 	spin_unlock(&adev->flight_lock);
+	agx_control_rekick(adev);
 	for (;;) {
 		count = ops->recovery_count(adev->status_b);
 		rmb();
@@ -1108,6 +1111,8 @@ static int agx_stop_firmware(struct agx_device *adev, bool forced, bool *took)
 			break;
 		if (ret != -EAGAIN || READ_ONCE(adev->crashed) ||
 		    (time_after(jiffies, end) && ++late > AGX_SETTLE_TRIES)) {
+			if (ops->recovery_state(adev->status_b) == AGX_RECOVERY_STOPPED)
+				continue;
 			dev_info_ratelimited(adev->dev, "the GPU's firmware does not take its messages (%d); resetting the GPU anyway\n",
 					     ret);
 			ret = agx_doorbell(adev, ops->recovery_stop(count));
@@ -1116,9 +1121,7 @@ static int agx_stop_firmware(struct agx_device *adev, bool forced, bool *took)
 		usleep_range(50, 100);
 	}
 	*took = true;
-	return ret ?: read_poll_timeout(ops->recovery_count, now, now != count, 50,
-					AGX_RECOVERY_STOP_MS * USEC_PER_MSEC, false, adev->status_b) ?:
-	       agx_recovery_wait(adev, AGX_RECOVERY_STOPPED, AGX_RECOVERY_STOP_MS);
+	return ret ?: agx_recovery_wait(adev, AGX_RECOVERY_STOPPED, AGX_RECOVERY_STOP_MS);
 }
 
 static int agx_stop(struct agx_device *adev, bool *took)
@@ -1143,7 +1146,7 @@ static int agx_stop(struct agx_device *adev, bool *took)
 	if (!hang && !forced)
 		return -EAGAIN;
 	mutex_lock(&adev->control_lock);
-	ret = agx_stop_firmware(adev, forced, took);
+	ret = agx_stop_firmware(adev, took);
 	mutex_unlock(&adev->control_lock);
 	return ret;
 }
@@ -2000,10 +2003,8 @@ static bool agx_queue_leave(struct agx_device *adev, struct agx_queue *q)
 			break;
 		ret = 0;
 		while (next < ARRAY_SIZE(owners)) {
-			u32 before = target;
-
 			ret = owners[next] ? agx_lane_destroy_context(adev, owners[next], &target) : 0;
-			posted |= target != before;
+			posted |= ret > 0;
 			if (ret < 0)
 				break;
 			next++;

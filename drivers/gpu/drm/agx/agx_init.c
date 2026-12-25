@@ -798,8 +798,10 @@ int agx_control_stop(struct agx_device *adev, u64 stop)
 		agx_control_cursors(adev, &read, &done, &tail);
 		left = (tail + entries - read) % entries;
 		if (left < AGX_CONTROL_BUSY && left >= AGX_CONTROL_BUSY / 2) {
-			ret = apple_rtkit_send_message(adev->rtk, AGX_EP_DOORBELL, stop, NULL, true);
+			ret = apple_rtkit_send_message_now(adev->rtk, AGX_EP_DOORBELL, stop);
 			sent = !ret;
+			if (ret == -EBUSY)
+				ret = 0;
 		}
 		local_irq_restore(flags);
 		if (sent)
