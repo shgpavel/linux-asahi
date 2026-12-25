@@ -163,7 +163,9 @@ struct agx_job {
 	bool render;
 	bool leased;
 	struct list_head flight;
-	unsigned long published;
+	unsigned long since;
+	bool passed;
+	bool tiled;
 	u64 published_ns;
 	u64 seen_ns;
 	bool counted;

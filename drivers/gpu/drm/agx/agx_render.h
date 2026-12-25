@@ -119,7 +119,8 @@ void agx_rctx_shrink(struct agx_device *adev, struct agx_rctx *c);
 void agx_rctx_fini(struct agx_device *adev, struct agx_rctx *c);
 void agx_render_reset(struct agx_device *adev);
 int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r);
-void agx_render_trace(struct agx_device *adev);
+bool agx_render_tiled(const struct agx_rargs *a, const struct agx_rticket *t);
+void agx_render_trace(struct agx_device *adev, int slot);
 int agx_render_subpipes(struct seq_file *m, struct agx_device *adev);
 int agx_render_tvb(struct seq_file *m, struct agx_device *adev);
 int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rctx *c, u32 window,

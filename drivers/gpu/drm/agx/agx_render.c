@@ -1148,6 +1148,12 @@ bool agx_render_released(struct agx_device *adev, const struct agx_rargs *a,
 	return done;
 }
 
+bool agx_render_tiled(const struct agx_rargs *a, const struct agx_rticket *t)
+{
+	return agx_stamp_reached(agx_rd32(agx_rdr_lane(a->lanes, 0)->pointers + AGX_LANE_STAMP),
+				 t->stamps[0]);
+}
+
 static int agx_fw_peek(struct agx_device *adev, u64 va, void *out, size_t len)
 {
 	while (len) {
@@ -1303,13 +1309,15 @@ static void agx_render_events(struct agx_device *adev)
 	}
 }
 
-void agx_render_trace(struct agx_device *adev)
+void agx_render_trace(struct agx_device *adev, int slot)
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
 	u32 kept = adev->trace_kept, i;
 
 	dev_info(adev->dev, "trace ring write %u, kept %u, partial renders %u\n",
 		 ops->rx_write(adev->rx_state[AGX_RX_TRACE]), kept, adev->partial_renders);
+	if (slot >= 0)
+		agx_render_fw_state(adev, slot);
 	if (!adev->trace_hist)
 		return;
 	for (i = kept > AGX_TRACE_HIST ? kept - AGX_TRACE_HIST : 0; i < kept; i++) {
@@ -1368,8 +1376,8 @@ void agx_render_report(struct agx_device *adev, const struct agx_rargs *a,
 		print_hex_dump(KERN_INFO, "agx fragment work fw: ", DUMP_PREFIX_OFFSET, 16, 4,
 			       t->work->work + AGX_RW_FRAGMENT + 0xa50, 0x270, false);
 		agx_render_events(adev);
-		agx_render_trace(adev);
-		agx_render_fw_state(adev, c->tvb.slot);
+		if (strcmp(what, "timed out"))
+			agx_render_trace(adev, c->tvb.slot);
 	}
 }
 

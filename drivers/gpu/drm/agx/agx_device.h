@@ -171,6 +171,7 @@ struct agx_device {
 	struct list_head flight;
 	u32 nr_flight;
 	unsigned long finished_at[2];
+	unsigned long tiled_at;
 	const struct agx_usage *long_user;
 	unsigned long long_end;
 	unsigned long long_other;
@@ -180,7 +181,6 @@ struct agx_device {
 	struct hrtimer settle_timer;
 	u64 settle_ns;
 	unsigned long stopped_at;
-	unsigned long hang_at;
 	struct workqueue_struct *done_wq;
 	struct workqueue_struct *submit_wq;
 	struct workqueue_struct *grow_wq;
