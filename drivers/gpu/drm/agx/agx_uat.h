@@ -9,6 +9,7 @@
 #include <linux/xarray.h>
 
 #define AGX_UAT_PAGE		0x4000ULL
+#define AGX_UAT_BLOCK	BIT_ULL(25)
 #define AGX_UAT_TOP_LEVEL	0
 #define AGX_UAT_MID_LEVEL	1
 

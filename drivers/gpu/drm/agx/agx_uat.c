@@ -15,7 +15,6 @@
 
 #define AGX_UAT_LEAF	2
 #define AGX_UAT_OAS	GENMASK_ULL(41, 0)
-#define AGX_UAT_BLOCK	BIT_ULL(25)
 #define AGX_UAT_PTES	(AGX_UAT_PAGE / sizeof(u64))
 
 enum agx_table_kind {
@@ -238,6 +237,23 @@ static int agx_space_map_locked(struct agx_space *s, u64 va, u64 pa, u64 size, u
 	return 0;
 }
 
+static int agx_space_split_locked(struct agx_space *s, u64 va)
+{
+	struct agx_fill *f;
+	u64 *pte;
+	int ret;
+
+	if (IS_ALIGNED(va, AGX_UAT_BLOCK))
+		return 0;
+	ret = agx_uat_walk(s, va, AGX_UAT_LEAF - 1, false, &pte);
+	if (ret == -ENOENT || (!ret && !*pte))
+		return 0;
+	if (ret)
+		return ret;
+	f = agx_uat_fill(s->uat, *pte & AGX_PTE_ADDR);
+	return f ? agx_uat_split(s->uat, pte, f) : 0;
+}
+
 static int agx_space_unmap_locked(struct agx_space *s, u64 va, u64 size)
 {
 	u64 end = va + size, next;
@@ -245,6 +261,9 @@ static int agx_space_unmap_locked(struct agx_space *s, u64 va, u64 size)
 
 	if (!size || (va | size) & (AGX_UAT_PAGE - 1) || end < va)
 		return -EINVAL;
+	ret = agx_space_split_locked(s, va) ?: agx_space_split_locked(s, end);
+	if (ret)
+		return ret;
 
 	for (; va < end; va = next) {
 		struct agx_fill *f;
@@ -257,13 +276,12 @@ static int agx_space_unmap_locked(struct agx_space *s, u64 va, u64 size)
 		if (ret)
 			return ret;
 		f = agx_uat_fill(s->uat, *pte & AGX_PTE_ADDR);
-		if (f && next - va == AGX_UAT_BLOCK) {
+		if (f) {
 			WRITE_ONCE(*pte, 0);
 			agx_uat_fill_put(s->uat, f);
 			continue;
 		}
-		ret = (f ? agx_uat_split(s->uat, pte, f) : 0) ?:
-		      agx_uat_walk(s, va, AGX_UAT_LEAF, false, &pte);
+		ret = agx_uat_walk(s, va, AGX_UAT_LEAF, false, &pte);
 		if (ret)
 			return ret;
 		memset64(pte, 0, (next - va) / AGX_UAT_PAGE);

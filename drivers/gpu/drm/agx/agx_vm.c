@@ -18,6 +18,7 @@
 
 #define AGX_VM_START		0x4000ULL
 #define AGX_VM_END		0x3ffffff8000ULL
+#define AGX_VM_TABLES		8
 
 struct agx_alloc {
 	struct list_head node;
@@ -681,19 +682,15 @@ static int agx_vm_map_single(struct agx_vm *vm, struct sg_table *sgt, u64 offset
 	return -EINVAL;
 }
 
-static int agx_vm_map(struct agx_vm *vm, struct drm_gem_object *obj, u64 offset, u64 range,
-		      u64 addr, u64 prot, bool single)
+static int agx_vm_map(struct agx_vm *vm, struct drm_gem_object *obj, struct sg_table *sgt,
+		      u64 offset, u64 range, u64 addr, u64 prot, bool single)
 {
 	struct sg_dma_page_iter it;
 	struct agx_mapping *m;
-	struct sg_table *sgt;
 	u64 first = offset / AGX_UAT_PAGE, last = (offset + range) / AGX_UAT_PAGE;
 	u64 mapped = 0;
 	int ret = 0;
 
-	sgt = agx_gem_pages(obj, vm->usage);
-	if (IS_ERR(sgt))
-		return PTR_ERR(sgt);
 	m = agx_mapping_new(vm);
 	if (!m)
 		return -ENOMEM;
@@ -739,8 +736,10 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 	u32 known = DRM_ASAHI_BIND_UNBIND | DRM_ASAHI_BIND_READ | DRM_ASAHI_BIND_WRITE |
 		    DRM_ASAHI_BIND_SINGLE_PAGE;
 	bool single = flags & DRM_ASAHI_BIND_SINGLE_PAGE;
+	u64 tables = single ? 0 : range / AGX_UAT_BLOCK;
 	struct drm_gem_object *obj;
 	u64 end = addr + range;
+	struct sg_table *sgt;
 	u64 prot;
 	int ret;
 
@@ -772,7 +771,17 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 		goto out;
 	}
 	prot = flags & DRM_ASAHI_BIND_WRITE ? AGX_PROT_GPU_SHARED_RW : AGX_PROT_GPU_SHARED_RO;
-	ret = agx_vm_clear(vm, addr, end) ?: agx_vm_map(vm, obj, offset, range, addr, prot, single);
+	sgt = agx_gem_pages(obj, vm->usage);
+	tables = (tables + AGX_VM_TABLES) * AGX_UAT_PAGE;
+	if (IS_ERR(sgt)) {
+		ret = PTR_ERR(sgt);
+	} else if (!agx_room_take(vm->usage, tables)) {
+		ret = -ENOMEM;
+	} else {
+		ret = agx_vm_clear(vm, addr, end) ?:
+		      agx_vm_map(vm, obj, sgt, offset, range, addr, prot, single);
+		agx_room_give(vm->usage, tables);
+	}
 	drm_gem_object_put(obj);
 out:
 	mutex_unlock(&vm->lock);
