@@ -171,6 +171,9 @@ struct agx_device {
 	struct list_head flight;
 	u32 nr_flight;
 	unsigned long finished_at[2];
+	const struct agx_usage *long_user;
+	unsigned long long_end;
+	unsigned long long_other;
 	wait_queue_head_t flight_wq;
 	struct delayed_work done_work;
 	struct delayed_work hang_work;
