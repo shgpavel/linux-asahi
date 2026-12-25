@@ -420,12 +420,13 @@ static const struct file_operations agx_recovery_fops = {
 	.release = single_release,
 };
 
-static void agx_queue_grow(struct agx_device *adev, const struct agx_grow_req *r)
+static void agx_queue_grow(struct agx_device *adev, struct agx_grow_req *r)
 {
 	if (adev->grow_tail - adev->grow_head >= AGX_GROW_QUEUE) {
 		dev_err_ratelimited(adev->dev, "tiler growth request for slot %u dropped\n", r->slot);
 		return;
 	}
+	r->resets = READ_ONCE(adev->render_resets);
 	adev->grows[adev->grow_tail++ % AGX_GROW_QUEUE] = *r;
 	queue_work(adev->grow_wq, &adev->grow_work);
 }
@@ -1215,6 +1216,8 @@ static int agx_recover_once(struct agx_device *adev)
 	culprit = adev->recovery_culprit;
 	adev->recovery_culprit = U32_MAX;
 	if (!ret && host) {
+		if (!agx_drain_events(adev))
+			WRITE_ONCE(adev->wedged, true);
 		parked = agx_park_jobs(adev, &failures);
 	} else if (!ret) {
 		victims = agx_mark_victims(adev, culprit, reason);

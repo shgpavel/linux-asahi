@@ -415,6 +415,7 @@ void agx_render_reset(struct agx_device *adev)
 	unsigned int i;
 
 	mutex_lock(&adev->render_lock);
+	WRITE_ONCE(adev->render_resets, adev->render_resets + 1);
 	for (i = 0; i < ARRAY_SIZE(adev->rfw); i++) {
 		struct agx_rfw *f = adev->rfw[i];
 		struct agx_rctx *c = f ? f->rctx : NULL;
@@ -535,6 +536,10 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 		reserve_held(held);
 		mutex_lock(&adev->render_lock);
 		f = adev->rfw[id];
+	}
+	if (r->resets != adev->render_resets) {
+		mutex_unlock(&adev->render_lock);
+		return 0;
 	}
 	c = f ? f->rctx : NULL;
 	matched = c && c->context == r->context;

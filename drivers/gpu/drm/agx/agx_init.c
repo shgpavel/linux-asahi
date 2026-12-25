@@ -741,6 +741,11 @@ int agx_control_post(struct agx_device *adev, const void *msg, u32 *target)
 	int ret;
 
 	mutex_lock(&adev->control_lock);
+	if (!target && adev->fw->ops->recovery_state(adev->status_b) != AGX_RECOVERY_RUNNING &&
+	    adev->fw->ops->recovery_host(adev->status_b)) {
+		mutex_unlock(&adev->control_lock);
+		return 0;
+	}
 	while ((ret = agx_control_write(adev, msg, target)) == -EBUSY) {
 		if (target && READ_ONCE(adev->recovery_event))
 			ret = -EAGAIN;

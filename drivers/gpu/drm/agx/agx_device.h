@@ -215,6 +215,7 @@ struct agx_device {
 	u32 recoveries;
 	u32 grow_head;
 	u32 grow_tail;
+	u32 render_resets;
 	bool registered;
 	struct dentry *debugfs;
 	struct debugfs_blob_wrapper status_blob;

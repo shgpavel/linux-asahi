@@ -208,6 +208,7 @@ struct agx_grow_req {
 	u32 slot;
 	u32 counter;
 	u32 subpipe;
+	u32 resets;
 	u64 halt;
 };
 
