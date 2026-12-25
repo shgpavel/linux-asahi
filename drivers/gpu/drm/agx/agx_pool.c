@@ -108,7 +108,7 @@ void agx_pool_drain(struct agx_device *adev, const struct agx_pool *p)
 
 	if (read_poll_timeout(agx_pool_unloaded, unloaded, unloaded || READ_ONCE(adev->wedged), 5,
 			      20000, false, adev, p))
-		dev_warn(adev->dev, "pool %u: still loaded after its last of %u works\n", p->id,
+		dev_warn_ratelimited(adev->dev, "pool %u: still loaded after its last of %u works\n", p->id,
 			 p->submitted);
 }
 

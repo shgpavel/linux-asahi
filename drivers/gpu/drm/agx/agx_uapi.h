@@ -40,6 +40,11 @@ enum agx_engine {
 struct agx_usage {
 	struct kref ref;
 	atomic64_t busy_ns[AGX_NR_ENGINES];
+	char comm[TASK_COMM_LEN];
+	pid_t pid;
+	unsigned int strikes;
+	unsigned long strike_at;
+	bool banned;
 };
 
 struct agx_vm {
@@ -67,6 +72,12 @@ struct agx_vm {
 	size_t owned;
 };
 
+enum agx_trial {
+	AGX_TRIAL_NONE,
+	AGX_TRIAL_DUE,
+	AGX_TRIAL_SLOW,
+};
+
 struct agx_queue {
 	struct kref ref;
 	struct kref mem;
@@ -88,8 +99,8 @@ struct agx_queue {
 	u64 fence_context;
 	u64 seqno;
 	bool lost;
-	u32 lost_gen;
-	u32 gen;
+	enum agx_trial trial;
+	u32 trial_gen;
 	struct list_head node;
 };
 
@@ -122,6 +133,9 @@ struct agx_job {
 	bool counted;
 	bool done_init;
 	bool hung;
+	bool parked;
+	bool victim;
+	int error;
 };
 
 struct agx_file {

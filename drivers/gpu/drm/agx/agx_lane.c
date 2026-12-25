@@ -142,6 +142,13 @@ void agx_work_retire(struct agx_device *adev, const struct agx_work *w)
 	mutex_unlock(&adev->arena_lock);
 }
 
+void agx_work_reset(struct agx_work *w)
+{
+	memset(w->work, 0, AGX_UAT_PAGE);
+	memset(w->shared, 0, AGX_UAT_PAGE);
+	w->used = false;
+}
+
 int agx_lane_init(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 event)
 {
 	return agx_lane_setup(adev, l, uuid, event, true, NULL, -AGX_STAMP_STEP);
@@ -427,7 +434,7 @@ int agx_cdm_publish(struct agx_device *adev, const struct agx_cdm_args *a,
 	mutex_lock(&adev->cdm_lock);
 	epoch = adev->cdm_epoch % AGX_CHANNEL_ENTRIES;
 	if (readl(adev->sgx + tail) != epoch) {
-		dev_err(adev->dev, "compute channel tail is %u, not %u\n", readl(adev->sgx + tail),
+		dev_err_ratelimited(adev->dev, "compute channel tail is %u, not %u\n", readl(adev->sgx + tail),
 			epoch);
 		ret = -EBUSY;
 		goto out;
@@ -526,7 +533,7 @@ void agx_cdm_report(struct agx_device *adev, const struct agx_cdm_args *a,
 {
 	struct agx_work *w = a->work;
 
-	dev_info(adev->dev,
+	dev_info_ratelimited(adev->dev,
 		 "compute job %s: stamps fw %#x driver %#x, notifier pending %u, queue done %u read %u, channel %u/%u, time %#llx..%#llx\n",
 		 what, s->fw_stamp, s->driver_stamp, s->pending, s->done, s->read,
 		 s->channel_read, s->channel_done, agx_rd64(w->shared + AGX_WORK_TIMES),

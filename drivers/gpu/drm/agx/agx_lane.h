@@ -134,6 +134,7 @@ int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 ev
 void agx_lane_retire(struct agx_device *adev, const struct agx_lane *l);
 int agx_lane_destroy_context(struct agx_device *adev, const struct agx_lane *l, u32 *target);
 void agx_work_retire(struct agx_device *adev, const struct agx_work *w);
+void agx_work_reset(struct agx_work *w);
 int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc alloc, void *ctx,
 		  u64 client_va);
 int agx_cdm_pool_init(struct agx_device *adev, struct agx_pool *pool, agx_client_alloc alloc,

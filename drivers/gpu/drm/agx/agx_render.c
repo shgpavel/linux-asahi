@@ -484,7 +484,7 @@ static u32 agx_rctx_grow(struct agx_device *adev, struct agx_rctx *c, struct agx
 	u32 old = c->blocks, n = min(agx_tvb_target(old, c->max_blocks), c->backed), i;
 
 	if (agx_rd32(f->low + AGX_TVB_CONTROL) != old || agx_rd32(f->low + AGX_TVB_CONTROL + 4) != old) {
-		dev_err(adev->dev, "tiler pool %u: block counts %u/%u, not %u\n", c->id,
+		dev_err_ratelimited(adev->dev, "tiler pool %u: block counts %u/%u, not %u\n", c->id,
 			agx_rd32(f->low + AGX_TVB_CONTROL), agx_rd32(f->low + AGX_TVB_CONTROL + 4), old);
 		return old;
 	}
@@ -540,7 +540,7 @@ int agx_render_grow(struct agx_device *adev, const struct agx_grow_req *r)
 	ret = agx_control_post(adev, msg, NULL);
 	mutex_unlock(&adev->render_lock);
 	if (!matched)
-		dev_warn(adev->dev, "tiler growth request for context %u slot %u matches no pool\n",
+		dev_warn_ratelimited(adev->dev, "tiler growth request for context %u slot %u matches no pool\n",
 			 r->context, r->slot);
 	else
 		dev_dbg(adev->dev, "tiler pool %u: %u -> %u blocks of %u reserved, %u at most (request %u, subpipe %u)\n",
@@ -565,6 +565,22 @@ void agx_rlanes_retire(struct agx_device *adev, struct agx_rlanes *l)
 	mutex_lock(&adev->arena_lock);
 	list_add(&s->node, &adev->free_rworks);
 	mutex_unlock(&adev->arena_lock);
+}
+
+void agx_rlanes_reset(struct agx_device *adev, struct agx_rlanes *l)
+{
+	unsigned int i;
+
+	agx_lane_reset(adev, &l->ta);
+	agx_lane_reset(adev, &l->fragment);
+	for (i = 0; i < AGX_RENDER_WORKS; i++) {
+		memset(l->work[i].work, 0, AGX_RW_PRIVATE);
+		memset(l->work[i].shared, 0, AGX_RW_SHARED);
+		l->work[i].used = false;
+	}
+	l->heads[0] = 0;
+	l->heads[1] = 0;
+	l->published = 0;
 }
 
 void agx_rlanes_unmap(struct agx_rlanes *l)
@@ -934,7 +950,7 @@ int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struc
 		u32 tail = AGX_CURSOR_TAIL_MMIO + agx_cursor_tail(AGX_LANE_PRIORITY, agx_rdr_stages[s]);
 
 		if (readl(adev->sgx + tail) != adev->render_epochs[s] % AGX_CHANNEL_ENTRIES) {
-			dev_err(adev->dev, "render channel %u tail is %u, not %u\n",
+			dev_err_ratelimited(adev->dev, "render channel %u tail is %u, not %u\n",
 				agx_rdr_channel(s), readl(adev->sgx + tail),
 				adev->render_epochs[s] % AGX_CHANNEL_ENTRIES);
 			ret = -EBUSY;
@@ -1275,14 +1291,14 @@ void agx_render_report(struct agx_device *adev, const struct agx_rargs *a,
 	int s;
 
 	for (s = 0; s < 2; s++)
-		dev_info(adev->dev,
+		dev_info_ratelimited(adev->dev,
 			 "render %s %s: stamps fw %#x driver %#x, queue done %u read %u, channel %u/%u\n",
 			 names[s], what, st->fw_stamps[s], st->driver_stamps[s], st->done[s],
 			 st->read[s], st->channel_read[s], st->channel_done[s]);
-	dev_info(adev->dev, "render lanes TA %#llx event %u, fragment %#llx event %u, work %#llx, pool %u\n",
+	dev_info_ratelimited(adev->dev, "render lanes TA %#llx event %u, fragment %#llx event %u, work %#llx, pool %u\n",
 		 a->lanes->ta.queue_va, a->lanes->ta.event, a->lanes->fragment.queue_va,
 		 a->lanes->fragment.event, t->work->va, c->id);
-	dev_info(adev->dev, "render notifier pending %u, scene %u, TVB counter %u, support count %u\n",
+	dev_info_ratelimited(adev->dev, "render notifier pending %u, scene %u, TVB counter %u, support count %u\n",
 		 st->pending, t->scene, agx_rd32(f->counter), agx_rd32(f->support_shared));
 	if (strcmp(what, "timed out") || agx_dump_on_timeout) {
 		const void *meta = a->lanes->meta + (t->work - a->lanes->work) * AGX_META_SIZE;

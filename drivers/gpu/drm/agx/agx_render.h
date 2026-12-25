@@ -121,6 +121,7 @@ int agx_rlanes_init(struct agx_device *adev, struct agx_rlanes *l, struct agx_rc
 void agx_rlanes_events(struct agx_rlanes *l, u32 index);
 void agx_rlanes_unmap(struct agx_rlanes *l);
 void agx_rlanes_retire(struct agx_device *adev, struct agx_rlanes *l);
+void agx_rlanes_reset(struct agx_device *adev, struct agx_rlanes *l);
 int agx_render_validate(const struct drm_asahi_cmd_render *cmd, u64 *scratch);
 int agx_rlanes_reserve(struct agx_device *adev, struct agx_rlanes *l, u64 scratch, bool exclusive);
 int agx_render_publish(struct agx_device *adev, const struct agx_rargs *a, struct agx_rticket *t);
