@@ -1318,12 +1318,17 @@ static struct agx_queue *agx_next_trial(struct agx_device *adev, struct list_hea
 {
 	struct agx_job *job, *slow = NULL;
 	struct agx_queue *next = NULL;
-	bool several = false, compute = false;
+	bool several = false, compute = false, dropped = false;
 
 	lockdep_assert_held(&adev->flight_lock);
 	list_for_each_entry(job, &adev->parked, flight) {
 		enum agx_trial state = agx_trial_state(job->q);
 
+		if (state != AGX_TRIAL_NONE && READ_ONCE(job->q->usage->closed)) {
+			WRITE_ONCE(job->q->lost, true);
+			dropped = true;
+			continue;
+		}
 		if (state == AGX_TRIAL_DUE) {
 			next = job->q;
 			break;
@@ -1334,6 +1339,8 @@ static struct agx_queue *agx_next_trial(struct agx_device *adev, struct list_hea
 		several |= slow->q != job->q;
 		compute |= slow->q == job->q && !job->render;
 	}
+	if (dropped)
+		agx_take_failed(adev, failed);
 	if (!next && slow && slow->q->stuck && adev->trial_hang && adev->trial_stuck == 1) {
 		agx_condemn(slow->q, -ETIMEDOUT);
 		agx_take_failed(adev, failed);

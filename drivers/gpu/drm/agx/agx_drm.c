@@ -403,7 +403,7 @@ static int agx_drm_release(struct inode *inode, struct file *filp)
 	struct drm_file *file = filp->private_data;
 	struct agx_file *f = file->driver_priv;
 
-	WRITE_ONCE(f->closing, true);
+	WRITE_ONCE(f->usage->closed, true);
 	return drm_release(inode, filp);
 }
 
@@ -475,7 +475,7 @@ static void agx_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	struct agx_vm *vm;
 	unsigned long id;
 
-	if (READ_ONCE(f->closing))
+	if (READ_ONCE(f->usage->closed))
 		return;
 	for (id = 0; (vm = agx_vm_next(f, &id)); id++) {
 		agx_vm_close(vm, obj);

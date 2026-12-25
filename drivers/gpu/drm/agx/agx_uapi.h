@@ -68,6 +68,7 @@ struct agx_usage {
 	unsigned int strikes;
 	unsigned long strike_at;
 	bool banned;
+	bool closed;
 	u32 trial_gen;
 };
 
@@ -174,7 +175,6 @@ struct agx_job {
 
 struct agx_file {
 	struct agx_device *adev;
-	bool closing;
 	struct agx_usage *usage;
 	struct xarray vms;
 	struct xarray queues;
