@@ -6,6 +6,7 @@
 #include <linux/irq_work.h>
 #include <linux/ktime.h>
 #include <linux/list.h>
+#include <linux/log2.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -44,6 +45,11 @@
 #define PMP_VOTE_TICK_MS	20
 #define PMP_VOTE_WINDOW		5
 #define PMP_VOTE_HOLD_MS	80
+#define PMP_VOTE_SETTLE_MS	40
+#define PMP_VOTE_REPEAT_MS	1000
+#define PMP_VOTE_LOW_CHECKS	3
+#define PMP_STATE_TARGET	0x58
+#define PMP_STATE_REAL		0x60
 
 #define PMP_FOURCC(a, b, c, d)	((u32)(a) << 24 | (u32)(b) << 16 | (u32)(c) << 8 | (u32)(d))
 
@@ -86,17 +92,19 @@ struct apple_pmp {
 	unsigned int unknown;
 	void __iomem *perf_vote;
 	void __iomem *events;
+	void __iomem *perf_state;
 	spinlock_t busy_lock;
 	struct delayed_work vote_work;
 	u64 busy_since, busy_ns, hot_until;
 	u64 window[PMP_VOTE_WINDOW];
 	unsigned int slot;
-	u32 saved_events[PMP_EVENT_ENABLES];
 	struct mutex vote_lock;
 	struct delayed_work cpu_work;
 	u64 cpu_until;
 	u32 votes[PMP_NR_VOTERS];
 	u32 vote;
+	u64 check_at;
+	unsigned int low, repeats;
 	bool busy, ticking, started, cpu_voting;
 };
 
@@ -133,6 +141,54 @@ static unsigned int cpu_vote = 0x35;
 module_param_cb(cpu_vote, &pmp_vote_ops, &cpu_vote, 0644);
 MODULE_PARM_DESC(cpu_vote, "memory/fabric vote while a CPU cluster runs at high clocks (0 = off, default 0x35)");
 
+static void pmp_request(struct apple_pmp *pmp, u32 value)
+{
+	writel(value, pmp->perf_vote);
+	readl(pmp->perf_vote);
+}
+
+static void pmp_enable_requests(struct apple_pmp *pmp)
+{
+	unsigned int i;
+
+	pmp_request(pmp, 0);
+	for (i = 0; i < PMP_EVENT_ENABLES; i++) {
+		writel(readl(pmp->events + 4 * i) | PMP_EVENT_REQUEST, pmp->events + 4 * i);
+		readl(pmp->events + 4 * i);
+	}
+}
+
+static bool pmp_below(u32 state, u32 vote)
+{
+	return (state & PMP_VOTE_DCS) < (vote & PMP_VOTE_DCS) ||
+	       (state & PMP_VOTE_SOC) < (vote & PMP_VOTE_SOC);
+}
+
+static void pmp_check_vote(struct apple_pmp *pmp)
+{
+	u64 now = ktime_get_ns();
+	u32 real;
+
+	guard(mutex)(&pmp->vote_lock);
+	if (!pmp->perf_state || !pmp->vote || now < pmp->check_at)
+		return;
+	real = readl(pmp->perf_state + PMP_STATE_REAL);
+	if (!pmp_below(real, pmp->vote)) {
+		pmp->low = 0;
+		return;
+	}
+	if (++pmp->low < PMP_VOTE_LOW_CHECKS)
+		return;
+	if (is_power_of_2(++pmp->repeats))
+		dev_warn(pmp->dev, "memory/fabric state %#x (target %#x) below the vote %#x, events %#x %#x, asking again (%u times so far)\n",
+			 real, readl(pmp->perf_state + PMP_STATE_TARGET), pmp->vote,
+			 readl(pmp->events), readl(pmp->events + 4), pmp->repeats);
+	pmp_enable_requests(pmp);
+	pmp_request(pmp, pmp->vote);
+	pmp->low = 0;
+	pmp->check_at = now + PMP_VOTE_REPEAT_MS * NSEC_PER_MSEC;
+}
+
 static void pmp_vote(struct apple_pmp *pmp, enum pmp_voter voter, u32 vote)
 {
 	u32 value = 0;
@@ -146,20 +202,13 @@ static void pmp_vote(struct apple_pmp *pmp, enum pmp_voter voter, u32 vote)
 	if (value == pmp->vote)
 		return;
 	if (!pmp->started) {
-		writel(0, pmp->perf_vote);
-		readl(pmp->perf_vote);
-		for (i = 0; i < PMP_EVENT_ENABLES; i++) {
-			u32 old = readl(pmp->events + 4 * i);
-
-			pmp->saved_events[i] = old & PMP_EVENT_REQUEST;
-			writel(old | PMP_EVENT_REQUEST, pmp->events + 4 * i);
-			readl(pmp->events + 4 * i);
-		}
+		pmp_enable_requests(pmp);
 		pmp->started = true;
 	}
-	writel(value, pmp->perf_vote);
-	readl(pmp->perf_vote);
+	pmp_request(pmp, value);
 	pmp->vote = value;
+	pmp->low = 0;
+	pmp->check_at = max(pmp->check_at, ktime_get_ns() + PMP_VOTE_SETTLE_MS * NSEC_PER_MSEC);
 }
 
 static void pmp_vote_work(struct work_struct *work)
@@ -190,6 +239,7 @@ static void pmp_vote_work(struct work_struct *work)
 		pmp->hot_until = now + PMP_VOTE_HOLD_MS * NSEC_PER_MSEC;
 	want = (hot || now < pmp->hot_until) ? READ_ONCE(gpu_vote) : 0;
 	pmp_vote(pmp, PMP_VOTER_GPU, want);
+	pmp_check_vote(pmp);
 
 	spin_lock_irqsave(&pmp->busy_lock, flags);
 	if (want || pmp->busy || busy || sum)
@@ -239,6 +289,7 @@ static void pmp_cpu_work(struct work_struct *work)
 	}
 	WRITE_ONCE(pmp->cpu_voting, true);
 	pmp_vote(pmp, PMP_VOTER_CPU, READ_ONCE(cpu_vote));
+	pmp_check_vote(pmp);
 	mod_delayed_work(system_percpu_wq, &pmp->cpu_work, msecs_to_jiffies(PMP_VOTE_TICK_MS));
 }
 
@@ -553,6 +604,11 @@ static int apple_pmp_probe(struct platform_device *pdev)
 		pmp->events = devm_platform_ioremap_resource_byname(pdev, "event-config");
 		if (IS_ERR(pmp->events))
 			return PTR_ERR(pmp->events);
+	}
+	if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "perf-state")) {
+		pmp->perf_state = devm_platform_ioremap_resource_byname(pdev, "perf-state");
+		if (IS_ERR(pmp->perf_state))
+			return PTR_ERR(pmp->perf_state);
 	}
 	spin_lock_init(&pmp->busy_lock);
 	INIT_DELAYED_WORK(&pmp->vote_work, pmp_vote_work);
