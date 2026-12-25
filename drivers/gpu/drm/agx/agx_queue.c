@@ -47,6 +47,10 @@ static unsigned int job_timeout_ms = 10000;
 module_param(job_timeout_ms, uint, 0644);
 MODULE_PARM_DESC(job_timeout_ms, "a job counts as hung when no job of its kind, render or compute, finished for this many ms (default 10000), or after six times as long; for queues created afterwards");
 
+static unsigned int settle_us = 150;
+module_param(settle_us, uint, 0644);
+MODULE_PARM_DESC(settle_us, "microseconds between the end of a render and its fence, in which a GPU stop makes it run again; only in the ten minutes after a stop (default 150)");
+
 bool agx_dump_on_timeout;
 module_param_named(dump_on_timeout, agx_dump_on_timeout, bool, 0644);
 MODULE_PARM_DESC(dump_on_timeout, "dump firmware and work state when a job times out (default off)");
@@ -65,6 +69,7 @@ MODULE_PARM_DESC(queue_depth, "jobs in flight per queue for queues created after
 #define AGX_TIMEOUT_MAX	6
 #define AGX_STRIKES_MAX	3
 #define AGX_STRIKES_AGE	(600 * HZ)
+#define AGX_SETTLE_AGE	(600 * HZ)
 #define AGX_TRIAL_MS	500
 #define AGX_TRIAL_RENDER_MS	3000
 #define AGX_LONG	HZ
@@ -560,9 +565,48 @@ static bool agx_job_complete(struct agx_device *adev, struct agx_job *job)
 	return agx_cdm_released(adev, &job->args, &job->ticket, &s);
 }
 
-static bool agx_job_released(struct agx_device *adev, struct agx_job *job)
+static bool agx_stop_begun(struct agx_device *adev)
 {
-	return !job->victim && agx_job_complete(adev, job);
+	const struct agx_fw_ops *ops = adev->fw->ops;
+
+	return ops->recovery_state(adev->status_b) ||
+	       ops->recovery_count(adev->status_b) != READ_ONCE(adev->recovery_handled);
+}
+
+static bool agx_job_accept(struct agx_device *adev, struct agx_job *job)
+{
+	struct agx_job *render = job->render ? job : NULL, *prev;
+	u64 now = agx_now_ns(), at;
+
+	lockdep_assert_held(&adev->flight_lock);
+	if (job->victim || !agx_job_complete(adev, job))
+		return false;
+	list_for_each_entry(prev, &adev->flight, flight) {
+		if (render || prev == job)
+			break;
+		if (prev->q == job->q && prev->render && agx_job_complete(adev, prev))
+			render = prev;
+	}
+	if (!render)
+		return true;
+	job->hung = false;
+	if (!render->seen_ns)
+		render->seen_ns = now;
+	at = render->seen_ns;
+	if (adev->recoveries && time_before(jiffies, READ_ONCE(adev->stopped_at) + AGX_SETTLE_AGE))
+		at += READ_ONCE(settle_us) * NSEC_PER_USEC;
+	rmb();
+	if (agx_stop_begun(adev))
+		return false;
+	if (now < at)
+		adev->settle_ns = min(adev->settle_ns, at - now);
+	return now >= at;
+}
+
+static enum hrtimer_restart agx_settle_fn(struct hrtimer *timer)
+{
+	agx_uapi_kick(container_of(timer, struct agx_device, settle_timer));
+	return HRTIMER_NORESTART;
 }
 
 static struct agx_job *agx_first_hung(struct agx_device *adev)
@@ -614,10 +658,11 @@ static void agx_done_work(struct work_struct *work)
 	agx_drain_rx(adev);
 	crashed = READ_ONCE(adev->crashed) || READ_ONCE(adev->wedged);
 	hung = agx_first_hung(adev);
+	adev->settle_ns = U64_MAX;
 	list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
 		if (crashed) {
 			agx_job_finish(job, -EIO);
-		} else if (agx_job_released(adev, job)) {
+		} else if (agx_job_accept(adev, job)) {
 			if (hung)
 				agx_note_finish(adev, job, false);
 			agx_job_finish(job, 0);
@@ -625,6 +670,8 @@ static void agx_done_work(struct work_struct *work)
 	}
 	if (crashed)
 		agx_lease_wake(adev);
+	if (adev->settle_ns != U64_MAX)
+		hrtimer_start(&adev->settle_timer, ns_to_ktime(adev->settle_ns), HRTIMER_MODE_REL);
 	if (!list_empty(&adev->flight))
 		queue_delayed_work(adev->done_wq, &adev->done_work, msecs_to_jiffies(AGX_POLL_MS));
 	spin_unlock(&adev->flight_lock);
@@ -795,7 +842,7 @@ static void agx_reap_stopped(struct agx_device *adev, bool fault)
 	struct agx_job *job, *tmp;
 
 	list_for_each_entry_safe(job, tmp, &adev->flight, flight) {
-		if (!agx_job_released(adev, job))
+		if (!agx_job_accept(adev, job))
 			continue;
 		agx_note_finish(adev, job, fault);
 		agx_job_finish(job, 0);
@@ -806,7 +853,7 @@ static unsigned int agx_mark_victims(struct agx_device *adev, u32 culprit, u32 r
 {
 	int error = reason == AGX_RECOVERY_TIMEOUT ? -ETIMEDOUT : -EIO;
 	unsigned int victims = 0;
-	bool named = false, guilty;
+	bool named = false, late = false, guilty;
 	struct agx_job *job;
 
 	lockdep_assert_held(&adev->flight_lock);
@@ -815,6 +862,15 @@ static unsigned int agx_mark_victims(struct agx_device *adev, u32 culprit, u32 r
 	list_for_each_entry(job, &adev->flight, flight) {
 		guilty = false;
 		job->suspect = agx_job_victim(adev, job, culprit, &guilty);
+		if (!guilty && agx_job_complete(adev, job)) {
+			job->suspect = !job->victim && job->late;
+			job->late = 1;
+			late = true;
+			agx_note_user(adev, job->q->usage);
+			if (job->suspect)
+				adev->trial_users++;
+			continue;
+		}
 		if (!job->suspect)
 			continue;
 		victims++;
@@ -822,10 +878,11 @@ static unsigned int agx_mark_victims(struct agx_device *adev, u32 culprit, u32 r
 			agx_condemn(job->q, error);
 		named |= guilty;
 	}
-	if (!victims)
+	if (!victims && !late)
 		return 0;
 	adev->recovery_forced = true;
-	adev->recovery_error = named ? 0 : error;
+	if (victims || adev->trial)
+		adev->recovery_error = named ? 0 : error;
 	list_for_each_entry(job, &adev->flight, flight) {
 		if (job->suspect && !named && !adev->trial)
 			agx_suspect(job->q, false);
@@ -853,7 +910,7 @@ static void agx_judge(struct agx_device *adev)
 	if (!hung || agx_job_waits(hung))
 		return;
 	list_for_each_entry(job, &adev->flight, flight)
-		if (job->hung || agx_job_fetched(adev, job))
+		if (job->hung || (agx_job_fetched(adev, job) && !agx_job_complete(adev, job)))
 			agx_suspect(job->q, agx_job_long(job));
 	adev->trial_hang = true;
 }
@@ -990,6 +1047,7 @@ static int agx_resume(struct agx_device *adev)
 		return ret;
 	ops->recovery_set_state(adev->status_b, AGX_RECOVERY_RUNNING);
 	wmb();
+	WRITE_ONCE(adev->stopped_at, jiffies);
 	adev->recoveries++;
 	return 0;
 }
@@ -1036,7 +1094,7 @@ static int agx_recover_once(struct agx_device *adev)
 	}
 	spin_unlock(&adev->flight_lock);
 	if (!ret) {
-		adev->recovery_handled = ops->recovery_count(adev->status_b);
+		WRITE_ONCE(adev->recovery_handled, ops->recovery_count(adev->status_b));
 		if (host)
 			agx_reset_state(adev);
 		ret = agx_resume(adev);
@@ -1219,12 +1277,15 @@ static bool agx_run_parked(struct agx_device *adev)
 static void agx_quiesce(struct agx_device *adev)
 {
 	unsigned long end = jiffies + msecs_to_jiffies(AGX_QUIESCE_MS);
-	bool idle, on;
+	bool idle, stopped, on;
 
 	for (;;) {
 		spin_lock(&adev->flight_lock);
 		idle = list_empty(&adev->flight);
+		stopped = adev->recovery_event;
 		spin_unlock(&adev->flight_lock);
+		if (stopped)
+			return;
 		if (idle || time_after(jiffies, end))
 			break;
 		agx_uapi_kick(adev);
@@ -1505,6 +1566,7 @@ static int agx_job_publish(struct agx_job *job)
 	}
 	job->published = jiffies;
 	job->published_ns = agx_now_ns();
+	job->seen_ns = 0;
 	spin_lock(&adev->flight_lock);
 	if (list_empty(&job->flight))
 		adev->nr_flight++;
@@ -1583,8 +1645,13 @@ static enum drm_gpu_sched_stat agx_timedout_job(struct drm_sched_job *sj)
 
 	spin_lock(&adev->flight_lock);
 	pending = !list_empty(&job->flight) && !job->parked && !job->victim;
-	if (pending && agx_job_released(adev, job)) {
+	if (pending && agx_job_accept(adev, job)) {
 		agx_job_finish(job, 0);
+		pending = false;
+	}
+	pending &= !job->seen_ns || agx_stop_begun(adev);
+	if (pending && agx_stop_begun(adev)) {
+		queue_work(system_highpri_wq, &adev->recovery_work);
 		pending = false;
 	}
 	if (pending && agx_job_waits(job)) {
@@ -2377,6 +2444,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	spin_lock_init(&adev->users_lock);
 	adev->lease_context = dma_fence_context_alloc(1);
 	INIT_LIST_HEAD(&adev->queues);
+	hrtimer_setup(&adev->settle_timer, agx_settle_fn, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	mutex_init(&adev->queues_lock);
 	adev->recovery_culprit = U32_MAX;
 	init_rwsem(&adev->publish_sem);

@@ -174,6 +174,9 @@ struct agx_device {
 	wait_queue_head_t flight_wq;
 	struct delayed_work done_work;
 	struct delayed_work hang_work;
+	struct hrtimer settle_timer;
+	u64 settle_ns;
+	unsigned long stopped_at;
 	unsigned long hang_at;
 	struct workqueue_struct *done_wq;
 	struct workqueue_struct *submit_wq;

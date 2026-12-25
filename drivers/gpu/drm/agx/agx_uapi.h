@@ -161,12 +161,14 @@ struct agx_job {
 	struct list_head flight;
 	unsigned long published;
 	u64 published_ns;
+	u64 seen_ns;
 	bool counted;
 	bool done_init;
 	bool hung;
 	bool parked;
 	bool victim;
 	bool suspect;
+	u8 late;
 	int error;
 };
 
