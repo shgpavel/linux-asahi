@@ -148,6 +148,7 @@ struct agx_device {
 	atomic_t messages;
 	struct mutex arena_lock;
 	__le64 *ttbs;
+	struct workqueue_struct *release_wq;
 	struct mutex cdm_lock;
 	struct mutex render_lock;
 	struct mutex control_lock;

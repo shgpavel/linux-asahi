@@ -2,6 +2,7 @@
 
 #include <linux/capability.h>
 #include <linux/module.h>
+#include <linux/sched/signal.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <drm/drm_drv.h>
@@ -286,6 +287,7 @@ static int agx_ioctl_queue_destroy(struct drm_device *drm, void *data, struct dr
 	q = xa_erase(&f->queues, a->queue_id);
 	if (!q)
 		return -ENOENT;
+	agx_queue_drain(q, HZ);
 	agx_queue_put(q);
 	return 0;
 }
@@ -374,9 +376,17 @@ static void agx_drm_postclose(struct drm_device *drm, struct drm_file *file)
 	struct agx_vm *vm;
 	struct agx_ts *ts;
 	unsigned long id;
+	bool killed = current->flags & PF_EXITING && current->exit_code == SIGKILL;
+	long left = killed ? 0 : HZ;
 
 	xa_for_each(&f->queues, id, q)
+		left = agx_queue_drain(q, left);
+	xa_for_each(&f->queues, id, q)
+		agx_queue_kill(q);
+	xa_for_each(&f->queues, id, q)
 		agx_queue_put(q);
+	wait_event_timeout(f->adev->flight_wq,
+			   !atomic64_read(&f->usage->used[AGX_RES_QUEUES]), HZ / 2);
 	xa_destroy(&f->queues);
 	xa_for_each(&f->vms, id, vm)
 		agx_vm_put(vm);

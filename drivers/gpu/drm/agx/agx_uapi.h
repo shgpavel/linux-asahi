@@ -129,6 +129,7 @@ struct agx_queue {
 	enum agx_trial trial;
 	u32 trial_gen;
 	struct list_head node;
+	struct work_struct release;
 };
 
 struct agx_ts {
@@ -205,6 +206,8 @@ void agx_usage_put(struct agx_usage *u);
 int agx_charge(struct agx_usage *u, enum agx_res r, u64 n);
 void agx_uncharge(struct agx_usage *u, enum agx_res r, u64 n);
 void agx_queue_put(struct agx_queue *q);
+long agx_queue_drain(struct agx_queue *q, long left);
+void agx_queue_kill(struct agx_queue *q);
 int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
 		     const void *syncs, u32 in, u32 out);
 int agx_ts_bind(struct agx_device *adev, struct agx_usage *usage, struct drm_file *file, u32 handle,

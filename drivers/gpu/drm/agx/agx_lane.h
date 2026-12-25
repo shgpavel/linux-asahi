@@ -60,6 +60,7 @@ struct agx_lane {
 	bool waitable;
 	bool compute;
 	bool owned;
+	struct agx_lane_store *store;
 };
 
 struct agx_work {
@@ -71,6 +72,7 @@ struct agx_work {
 	u64 scratch;
 	u64 marker;
 	bool used;
+	struct agx_work_store *store;
 };
 
 struct agx_cdm_args {

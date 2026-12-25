@@ -59,6 +59,7 @@ struct agx_rwork {
 	struct agx_backing *priv;
 	u64 va;
 	u64 alias;
+	unsigned int aliases;
 	bool used;
 };
 
@@ -68,6 +69,7 @@ struct agx_rlanes {
 	struct agx_lane ta;
 	struct agx_lane fragment;
 	struct agx_rwork work[AGX_RENDER_WORKS];
+	struct agx_rwork_store *store;
 	void *meta;
 	u64 meta_va;
 	u64 scratch_va;

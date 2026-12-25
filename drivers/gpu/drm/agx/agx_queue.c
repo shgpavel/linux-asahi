@@ -1603,6 +1603,7 @@ static void agx_queue_free(struct kref *ref)
 
 	agx_vm_put(q->vm);
 	agx_uncharge(q->usage, AGX_RES_QUEUES, 1);
+	wake_up(&q->adev->flight_wq);
 	agx_usage_put(q->usage);
 	dma_fence_put(q->timed);
 	kfree(q->rlanes);
@@ -1657,6 +1658,8 @@ static const struct drm_sched_backend_ops agx_sched_ops = {
 	.free_job = agx_free_job,
 	.cancel_job = agx_cancel_job,
 };
+
+static void agx_queue_release_work(struct work_struct *work);
 
 struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm,
 				   struct agx_usage *usage)
@@ -1726,6 +1729,7 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm,
 		drm_sched_fini(&q->sched);
 		goto err;
 	}
+	INIT_WORK(&q->release, agx_queue_release_work);
 	q->fence_context = dma_fence_context_alloc(1);
 	kref_get(&vm->ref);
 	q->vm = vm;
@@ -1735,10 +1739,10 @@ struct agx_queue *agx_queue_create(struct agx_device *adev, struct agx_vm *vm,
 	return q;
 
 err:
-	if (q->lane.queue && q->lane.pointers && q->lane.ring && q->lane.stats)
+	if (q->lane.store)
 		agx_lane_retire(adev, &q->lane);
 	for (i = 0; i < AGX_QUEUE_WORKS; i++)
-		if (q->work[i].work)
+		if (q->work[i].store)
 			agx_work_retire(adev, &q->work[i]);
 	mutex_lock(&vm->lock);
 	for (i = 0; i < AGX_QUEUE_WORKS; i++)
@@ -1751,44 +1755,35 @@ err:
 	return ERR_PTR(ret);
 }
 
-static int agx_queue_destroy_contexts(struct agx_device *adev, struct agx_queue *q, u32 *target)
-{
-	const struct agx_lane *owners[2] = { &q->lane, q->rlanes ? &q->rlanes->ta : NULL };
-	int ret, posted = 0;
-	unsigned int i;
-
-	if (READ_ONCE(adev->crashed) || READ_ONCE(adev->wedged))
-		return -ENODEV;
-	for (i = 0; i < ARRAY_SIZE(owners); i++) {
-		if (!owners[i])
-			continue;
-		ret = agx_lane_destroy_context(adev, owners[i], target);
-		if (ret < 0)
-			return ret;
-		posted |= ret;
-	}
-	return posted;
-}
-
 static bool agx_queue_leave(struct agx_device *adev, struct agx_queue *q)
 {
-	unsigned int k;
+	const struct agx_lane *owners[] = { &q->lane, q->rlanes ? &q->rlanes->ta : NULL };
+	unsigned int next = 0, tries = 0;
+	bool posted = false;
 	u32 target = 0;
-	int left, ret;
+	int ret;
 
 	down_read(&adev->publish_sem);
-	left = agx_queue_destroy_contexts(adev, q, &target);
 	mutex_lock(&adev->queues_lock);
 	list_del(&q->node);
 	mutex_unlock(&adev->queues_lock);
-	for (k = 0; left > 0 && k < AGX_DESTROY_TRIES; k++) {
-		ret = agx_control_wait(adev, target, AGX_DESTROY_TIMEOUT_MS);
-		if (!ret) {
-			left = 0;
+	for (;;) {
+		ret = 0;
+		if (READ_ONCE(adev->crashed) || READ_ONCE(adev->wedged))
 			break;
+		while (next < ARRAY_SIZE(owners)) {
+			ret = owners[next] ? agx_lane_destroy_context(adev, owners[next], &target) : 0;
+			if (ret < 0)
+				break;
+			posted |= ret;
+			next++;
 		}
+		if (ret >= 0)
+			ret = posted ? agx_control_wait(adev, target, AGX_DESTROY_TIMEOUT_MS) : 0;
+		if (!ret || tries++ == AGX_DESTROY_TRIES)
+			break;
 		up_read(&adev->publish_sem);
-		if (ret == -ETIMEDOUT) {
+		if (ret != -EAGAIN) {
 			spin_lock(&adev->flight_lock);
 			adev->recovery_forced = true;
 			spin_unlock(&adev->flight_lock);
@@ -1798,17 +1793,27 @@ static bool agx_queue_leave(struct agx_device *adev, struct agx_queue *q)
 		down_read(&adev->publish_sem);
 	}
 	up_read(&adev->publish_sem);
-	return !left;
+	return !ret;
 }
 
-static void agx_queue_release(struct kref *ref)
+long agx_queue_drain(struct agx_queue *q, long left)
 {
-	struct agx_queue *q = container_of(ref, struct agx_queue, ref);
+	return drm_sched_entity_flush(&q->entity, left);
+}
+
+void agx_queue_kill(struct agx_queue *q)
+{
+	drm_sched_entity_kill(&q->entity);
+}
+
+static void agx_queue_release_work(struct work_struct *work)
+{
+	struct agx_queue *q = container_of(work, struct agx_queue, release);
 	struct agx_device *adev = q->adev;
 	unsigned int k;
 	bool destroyed;
 
-	drm_sched_entity_destroy(&q->entity);
+	drm_sched_entity_fini(&q->entity);
 	for (k = 0; k < ARRAY_SIZE(q->last); k++)
 		if (q->last[k])
 			dma_fence_wait(q->last[k], false);
@@ -1822,14 +1827,14 @@ static void agx_queue_release(struct kref *ref)
 
 	drm_sched_fini(&q->sched);
 	destroyed = agx_queue_leave(adev, q);
-	if (q->rlanes) {
-		mutex_lock(&q->vm->lock);
-		agx_rlanes_unmap(q->rlanes);
-		mutex_unlock(&q->vm->lock);
-	}
 	if (destroyed) {
 		unsigned int i;
 
+		if (q->rlanes) {
+			mutex_lock(&q->vm->lock);
+			agx_rlanes_unmap(q->rlanes);
+			mutex_unlock(&q->vm->lock);
+		}
 		agx_lane_retire(adev, &q->lane);
 		for (i = 0; i < AGX_QUEUE_WORKS; i++)
 			agx_work_retire(adev, &q->work[i]);
@@ -1840,7 +1845,8 @@ static void agx_queue_release(struct kref *ref)
 			agx_vm_client_put(q->vm, q->work[i].save_va);
 		mutex_unlock(&q->vm->lock);
 	} else {
-		dev_warn_ratelimited(adev->dev, "queue %u's firmware contexts were not destroyed; its storage stays unused\n",
+		kref_get(&q->vm->ref);
+		dev_warn_ratelimited(adev->dev, "queue %u's firmware contexts were not destroyed; its memory is kept\n",
 			 q->lane.uuid);
 	}
 	spin_lock(&adev->flight_lock);
@@ -1849,6 +1855,13 @@ static void agx_queue_release(struct kref *ref)
 	spin_unlock(&adev->flight_lock);
 	mutex_destroy(&q->submit_lock);
 	kref_put(&q->mem, agx_queue_free);
+}
+
+static void agx_queue_release(struct kref *ref)
+{
+	struct agx_queue *q = container_of(ref, struct agx_queue, ref);
+
+	queue_work(q->adev->release_wq, &q->release);
 }
 
 void agx_queue_put(struct agx_queue *q)
@@ -2315,6 +2328,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	adev->submit_wq = alloc_ordered_workqueue("agx-submit", 0);
 	adev->done_wq = alloc_ordered_workqueue("agx-done", WQ_HIGHPRI);
 	adev->grow_wq = alloc_ordered_workqueue("agx-grow", WQ_HIGHPRI);
+	adev->release_wq = alloc_workqueue("agx-release", WQ_UNBOUND, WQ_UNBOUND_MAX_ACTIVE);
 	INIT_WORK(&adev->grow_work, agx_grow_work);
 	INIT_WORK(&adev->recovery_work, agx_recovery_work);
 	INIT_LIST_HEAD(&adev->parked);
@@ -2326,7 +2340,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	adev->recovery_culprit = U32_MAX;
 	init_rwsem(&adev->publish_sem);
 	init_waitqueue_head(&adev->flight_wq);
-	if (!adev->submit_wq || !adev->done_wq || !adev->grow_wq)
+	if (!adev->submit_wq || !adev->done_wq || !adev->grow_wq || !adev->release_wq)
 		return -ENOMEM;
 	adev->next_uuid = AGX_FIRST_QUEUE_UUID;
 	set_bit(AGX_FIRST_POOL_ID, adev->pool_ids);

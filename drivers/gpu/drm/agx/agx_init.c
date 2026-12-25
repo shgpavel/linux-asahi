@@ -710,20 +710,30 @@ int agx_control(struct agx_device *adev)
 	return 0;
 }
 
+#define AGX_CONTROL_ROOM_MS	1000
+
 int agx_control_post(struct agx_device *adev, const void *msg, u32 *target)
 {
 	const struct agx_fw_sizes *sz = adev->fw->sizes;
 	u32 entries = sz->control_ring / sz->control_msg;
+	unsigned long end = jiffies + msecs_to_jiffies(AGX_CONTROL_ROOM_MS);
 	u32 read, done, tail, next;
 	int ret;
 
 	mutex_lock(&adev->control_lock);
-	agx_control_cursors(adev, &read, &done, &tail);
-	next = (tail + 1) % entries;
-	if (tail >= entries || read >= entries || done >= entries || next == read || next == done) {
-		dev_err(adev->dev, "control ring cursors %u/%u/%u leave no room\n", read, done, tail);
-		ret = -EBUSY;
-		goto out;
+	for (;;) {
+		agx_control_cursors(adev, &read, &done, &tail);
+		next = (tail + 1) % entries;
+		if (tail < entries && read < entries && done < entries && next != read &&
+		    next != done)
+			break;
+		ret = target && READ_ONCE(adev->recovery_event) ? -EAGAIN : -EBUSY;
+		if (ret == -EAGAIN || READ_ONCE(adev->crashed) || time_after(jiffies, end)) {
+			dev_err_ratelimited(adev->dev, "control ring cursors %u/%u/%u leave no room\n",
+					    read, done, tail);
+			goto out;
+		}
+		usleep_range(200, 500);
 	}
 	memcpy(adev->control_ring + tail * sz->control_msg, msg, sz->control_msg);
 	wmb();

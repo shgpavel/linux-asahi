@@ -81,34 +81,51 @@ struct agx_lane_store {
 struct agx_work_store {
 	struct list_head node;
 	struct agx_work work;
+	u64 pa;
+	bool mapped;
 };
 
-static bool agx_lane_reuse(struct agx_device *adev, struct agx_lane *l)
+static int agx_lane_take(struct agx_device *adev, struct agx_lane *l)
 {
 	struct agx_lane_store *s;
+	struct agx_lane *n;
+	int ret;
 
+	lockdep_assert_held(&adev->arena_lock);
 	s = list_first_entry_or_null(&adev->free_lanes, struct agx_lane_store, node);
+	if (s)
+		list_del(&s->node);
+	else
+		s = kzalloc(sizeof(*s), GFP_KERNEL);
 	if (!s)
-		return false;
-	list_del(&s->node);
-	*l = s->lane;
-	kfree(s);
+		return -ENOMEM;
+	n = &s->lane;
+	ret = n->queue ? 0 : agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &n->queue, &n->queue_va);
+	if (!ret && !n->pointers)
+		ret = agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &n->pointers, &n->pointers_va);
+	if (!ret && !n->ring)
+		ret = agx_place(adev, AGX_ARENA_RW, AGX_LANE_RING_ENTRIES * sizeof(u64), &n->ring,
+				&n->ring_va);
+	if (!ret && !n->stats)
+		ret = agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &n->stats, &n->stats_va);
+	if (ret) {
+		list_add(&s->node, &adev->free_lanes);
+		return ret;
+	}
+	*l = *n;
+	l->store = s;
 	memset(l->queue, 0, AGX_UAT_PAGE);
 	memset(l->pointers, 0, AGX_UAT_PAGE);
 	memset(l->ring, 0, AGX_LANE_RING_ENTRIES * sizeof(u64));
 	memset(l->stats, 0, AGX_UAT_PAGE);
-	return true;
+	return 0;
 }
 
 void agx_lane_retire(struct agx_device *adev, const struct agx_lane *l)
 {
-	struct agx_lane_store *s = kmalloc(sizeof(*s), GFP_KERNEL);
-
-	if (!s)
-		return;
-	s->lane = *l;
 	mutex_lock(&adev->arena_lock);
-	list_add(&s->node, &adev->free_lanes);
+	l->store->lane = *l;
+	list_add(&l->store->node, &adev->free_lanes);
 	mutex_unlock(&adev->arena_lock);
 }
 
@@ -116,6 +133,7 @@ int agx_lane_destroy_context(struct agx_device *adev, const struct agx_lane *l, 
 {
 	const struct agx_fw_ops *ops = adev->fw->ops;
 	u8 state[AGX_NR_CONTEXT_STATE], msg[AGX_LANE_CONTROL_MAX];
+	int ret;
 
 	if (adev->fw->sizes->control_msg > sizeof(msg))
 		return -EINVAL;
@@ -124,21 +142,17 @@ int agx_lane_destroy_context(struct agx_device *adev, const struct agx_lane *l, 
 		return 0;
 	}
 	ops->destroy_context(msg, l->pointers_va + AGX_LANE_CONTEXT, state);
-	if (agx_control_post(adev, msg, target))
-		return -EIO;
+	ret = agx_control_post(adev, msg, target);
+	if (ret)
+		return ret;
 	atomic_inc(&adev->contexts_destroyed);
 	return 1;
 }
 
 void agx_work_retire(struct agx_device *adev, const struct agx_work *w)
 {
-	struct agx_work_store *s = kmalloc(sizeof(*s), GFP_KERNEL);
-
-	if (!s)
-		return;
-	s->work = *w;
 	mutex_lock(&adev->arena_lock);
-	list_add(&s->node, &adev->free_works);
+	list_add(&w->store->node, &adev->free_works);
 	mutex_unlock(&adev->arena_lock);
 }
 
@@ -186,12 +200,7 @@ int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 ev
 	if (adev->fw->sizes->queue_jobs > AGX_LANE_CONTEXT - AGX_LANE_JOBS)
 		return -EINVAL;
 	mutex_lock(&adev->arena_lock);
-	ret = agx_lane_reuse(adev, l) ? 0 :
-	      agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &l->queue, &l->queue_va) ?:
-	      agx_place(adev, AGX_ARENA_RW, AGX_UAT_PAGE, &l->pointers, &l->pointers_va) ?:
-	      agx_place(adev, AGX_ARENA_RW, AGX_LANE_RING_ENTRIES * sizeof(u64), &l->ring,
-			&l->ring_va) ?:
-	      agx_place(adev, AGX_ARENA_PRIV, AGX_UAT_PAGE, &l->stats, &l->stats_va);
+	ret = agx_lane_take(adev, l);
 	mutex_unlock(&adev->arena_lock);
 	if (ret)
 		return ret;
@@ -204,7 +213,12 @@ int agx_lane_setup(struct agx_device *adev, struct agx_lane *l, u32 uuid, u32 ev
 	l->owned = owner;
 	l->shared_va = owner ? owner->pointers_va : l->pointers_va;
 	l->stamp0 = stamp;
-	return agx_lane_write(adev, l);
+	ret = agx_lane_write(adev, l);
+	if (ret) {
+		agx_lane_retire(adev, l);
+		l->store = NULL;
+	}
+	return ret;
 }
 
 int agx_lane_reset(struct agx_device *adev, struct agx_lane *l)
@@ -232,49 +246,61 @@ bool agx_lane_target(const struct agx_lane *l, u32 kind, struct agx_wait *w)
 	return true;
 }
 
-int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc alloc, void *ctx,
-		  u64 client_va)
+static int agx_work_take(struct agx_device *adev, struct agx_work *w)
 {
 	struct agx_work_store *s;
-	u64 pa;
-	int ret;
+	struct agx_work *n;
+	int ret = 0;
 
-	mutex_lock(&adev->arena_lock);
+	lockdep_assert_held(&adev->arena_lock);
 	s = list_first_entry_or_null(&adev->free_works, struct agx_work_store, node);
 	if (s) {
 		list_del(&s->node);
-		w->work_va = s->work.work_va;
-		w->alias = s->work.alias;
-		w->work = s->work.work;
-		w->shared = s->work.shared;
-		kfree(s);
-		memset(w->work, 0, AGX_UAT_PAGE);
-		memset(w->shared, 0, AGX_UAT_PAGE);
-		ret = 0;
-	} else if (adev->nr_works >= AGX_WORKS_MAX) {
-		ret = -ENOSPC;
 	} else {
-		w->work_va = AGX_WORK_BASE + (u64)adev->nr_works * AGX_WORK_STRIDE;
-		w->alias = AGX_ALIAS_BASE + (u64)adev->nr_works * AGX_UAT_PAGE;
+		if (adev->nr_works >= AGX_WORKS_MAX)
+			return -ENOSPC;
+		s = kzalloc(sizeof(*s), GFP_KERNEL);
+		if (!s)
+			return -ENOMEM;
+		s->work.work_va = AGX_WORK_BASE + (u64)adev->nr_works * AGX_WORK_STRIDE;
+		s->work.alias = AGX_ALIAS_BASE + (u64)adev->nr_works * AGX_UAT_PAGE;
 		adev->nr_works++;
-		ret = agx_alloc_at(adev, &adev->fw_space, w->work_va, AGX_UAT_PAGE,
-				   AGX_PROT_FW_PRIV_RW, &w->work, &pa) ?:
-		      agx_alloc_at(adev, &adev->fw_space, w->work_va + AGX_WORK_SHARED, AGX_UAT_PAGE,
-				   AGX_PROT_FW_SHARED_RW, &w->shared, NULL) ?:
-		      agx_space_map(&adev->ctx_low, w->alias, pa, AGX_UAT_PAGE,
-				    AGX_PROT_GPU_SHARED_RO);
-		if (ret) {
-			dev_warn_ratelimited(adev->dev, "compute Work %u: allocation failed: %d\n",
-					     adev->nr_works - 1, ret);
-			w->work = NULL;
-			w->shared = NULL;
-		}
 	}
+	n = &s->work;
+	if (!n->work)
+		ret = agx_alloc_at(adev, &adev->fw_space, n->work_va, AGX_UAT_PAGE,
+				   AGX_PROT_FW_PRIV_RW, &n->work, &s->pa);
+	if (!ret && !n->shared)
+		ret = agx_alloc_at(adev, &adev->fw_space, n->work_va + AGX_WORK_SHARED, AGX_UAT_PAGE,
+				   AGX_PROT_FW_SHARED_RW, &n->shared, NULL);
+	if (!ret && !s->mapped) {
+		ret = agx_space_map(&adev->ctx_low, n->alias, s->pa, AGX_UAT_PAGE,
+				    AGX_PROT_GPU_SHARED_RO);
+		s->mapped = !ret;
+	}
+	if (ret) {
+		list_add(&s->node, &adev->free_works);
+		return ret;
+	}
+	*w = *n;
+	w->store = s;
+	memset(w->work, 0, AGX_UAT_PAGE);
+	memset(w->shared, 0, AGX_UAT_PAGE);
+	return 0;
+}
+
+int agx_work_init(struct agx_device *adev, struct agx_work *w, agx_client_alloc alloc, void *ctx,
+		  u64 client_va)
+{
+	int ret;
+
+	mutex_lock(&adev->arena_lock);
+	ret = agx_work_take(adev, w);
 	mutex_unlock(&adev->arena_lock);
+	w->save_va = client_va;
 	if (ret)
 		return ret;
 
-	w->save_va = client_va;
 	w->scratch = client_va + AGX_CLIENT_SCRATCH;
 	w->marker = client_va + AGX_CLIENT_MARKER;
 	w->used = false;
