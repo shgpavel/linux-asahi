@@ -506,21 +506,8 @@ static u64 agx_gem_missing(struct drm_gem_object *obj)
 	return drm_gem_is_imported(obj) || READ_ONCE(to_drm_gem_shmem_obj(obj)->pages) ? 0 : obj->size;
 }
 
-struct sg_table *agx_gem_pages(struct drm_gem_object *obj, struct agx_usage *u)
+static int agx_gem_pin_for(struct drm_gem_object *obj, struct agx_usage *u)
 {
-	u64 n = agx_gem_missing(obj);
-	struct sg_table *sgt;
-
-	if (!agx_room_take(u, n))
-		return ERR_PTR(-ENOMEM);
-	sgt = drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(obj));
-	agx_room_give(u, n);
-	return sgt;
-}
-
-static int agx_gem_pin(struct drm_gem_object *obj)
-{
-	struct agx_usage *u = agx_gem_usage(obj);
 	u64 n = agx_gem_missing(obj);
 	int ret;
 
@@ -529,6 +516,37 @@ static int agx_gem_pin(struct drm_gem_object *obj)
 	ret = drm_gem_shmem_object_pin(obj);
 	agx_room_give(u, n);
 	return ret;
+}
+
+static int agx_gem_pin(struct drm_gem_object *obj)
+{
+	return agx_gem_pin_for(obj, agx_gem_usage(obj));
+}
+
+static int agx_gem_hold(struct drm_gem_object *obj, struct agx_usage *u)
+{
+	int ret;
+
+	ret = dma_resv_lock_interruptible(obj->resv, NULL);
+	if (ret)
+		return ret;
+	ret = agx_gem_pin_for(obj, u);
+	dma_resv_unlock(obj->resv);
+	return ret;
+}
+
+struct sg_table *agx_gem_pages(struct drm_gem_object *obj, struct agx_usage *u)
+{
+	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+	struct sg_table *sgt;
+	int ret;
+
+	ret = agx_gem_hold(obj, u);
+	if (ret)
+		return ERR_PTR(ret);
+	sgt = drm_gem_shmem_get_pages_sgt(shmem);
+	drm_gem_shmem_unpin(shmem);
+	return sgt;
 }
 
 static int agx_gem_vmap(struct drm_gem_object *obj, struct iosys_map *map)
@@ -546,14 +564,15 @@ static int agx_gem_vmap(struct drm_gem_object *obj, struct iosys_map *map)
 
 static int agx_gem_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 {
-	struct agx_usage *u = agx_gem_usage(obj);
-	u64 n = agx_gem_missing(obj);
 	int ret;
 
-	if (!agx_room_take(u, n))
-		return -ENOMEM;
+	if (drm_gem_is_imported(obj))
+		return drm_gem_shmem_object_mmap(obj, vma);
+	ret = agx_gem_hold(obj, agx_gem_usage(obj));
+	if (ret)
+		return ret;
 	ret = drm_gem_shmem_object_mmap(obj, vma);
-	agx_room_give(u, n);
+	drm_gem_shmem_unpin(to_drm_gem_shmem_obj(obj));
 	return ret;
 }
 

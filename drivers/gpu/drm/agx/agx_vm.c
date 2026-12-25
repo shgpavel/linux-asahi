@@ -5,6 +5,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/interval_tree.h>
 #include <linux/scatterlist.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <asm/tlbflush.h>
 #include <drm/drm_file.h>
@@ -19,6 +20,7 @@
 #define AGX_VM_START		0x4000ULL
 #define AGX_VM_END		0x3ffffff8000ULL
 #define AGX_VM_TABLES		8
+#define AGX_VM_TABLE_L1		SZ_64G
 
 struct agx_alloc {
 	struct list_head node;
@@ -736,7 +738,7 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 	u32 known = DRM_ASAHI_BIND_UNBIND | DRM_ASAHI_BIND_READ | DRM_ASAHI_BIND_WRITE |
 		    DRM_ASAHI_BIND_SINGLE_PAGE;
 	bool single = flags & DRM_ASAHI_BIND_SINGLE_PAGE;
-	u64 tables = single ? 0 : range / AGX_UAT_BLOCK;
+	u64 tables = AGX_VM_TABLES + (single ? range / AGX_VM_TABLE_L1 : range / AGX_UAT_BLOCK);
 	struct drm_gem_object *obj;
 	u64 end = addr + range;
 	struct sg_table *sgt;
@@ -751,7 +753,15 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 
 	mutex_lock(&vm->lock);
 	if (flags & DRM_ASAHI_BIND_UNBIND) {
-		ret = handle || offset ? -EINVAL : agx_vm_clear(vm, addr, end);
+		tables = IS_ALIGNED(addr | end, AGX_UAT_BLOCK) ? 0 : 2;
+		if (handle || offset) {
+			ret = -EINVAL;
+		} else if (!agx_room_take(vm->usage, tables * AGX_UAT_PAGE)) {
+			ret = -ENOMEM;
+		} else {
+			ret = agx_vm_clear(vm, addr, end);
+			agx_room_give(vm->usage, tables * AGX_UAT_PAGE);
+		}
 		goto out;
 	}
 	if (!(flags & (DRM_ASAHI_BIND_READ | DRM_ASAHI_BIND_WRITE))) {
@@ -772,15 +782,14 @@ int agx_vm_bind(struct agx_vm *vm, struct drm_file *file, u32 flags, u32 handle,
 	}
 	prot = flags & DRM_ASAHI_BIND_WRITE ? AGX_PROT_GPU_SHARED_RW : AGX_PROT_GPU_SHARED_RO;
 	sgt = agx_gem_pages(obj, vm->usage);
-	tables = (tables + AGX_VM_TABLES) * AGX_UAT_PAGE;
 	if (IS_ERR(sgt)) {
 		ret = PTR_ERR(sgt);
-	} else if (!agx_room_take(vm->usage, tables)) {
+	} else if (!agx_room_take(vm->usage, tables * AGX_UAT_PAGE)) {
 		ret = -ENOMEM;
 	} else {
 		ret = agx_vm_clear(vm, addr, end) ?:
 		      agx_vm_map(vm, obj, sgt, offset, range, addr, prot, single);
-		agx_room_give(vm->usage, tables);
+		agx_room_give(vm->usage, tables * AGX_UAT_PAGE);
 	}
 	drm_gem_object_put(obj);
 out:
