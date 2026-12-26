@@ -19,8 +19,8 @@ static void agx_ts_flush(void)
 	isb();
 }
 
-int agx_ts_bind(struct agx_device *adev, struct agx_usage *usage, struct drm_file *file, u32 handle,
-		u64 offset, u64 range, struct agx_ts **out)
+static int agx_ts_try_bind(struct agx_device *adev, struct agx_usage *usage, struct drm_file *file,
+			   u32 handle, u64 offset, u64 range, struct agx_ts **out)
 {
 	struct sg_dma_page_iter it;
 	struct drm_gem_object *obj;
@@ -106,9 +106,20 @@ put:
 	return ret;
 }
 
-static void agx_ts_release(struct kref *ref)
+int agx_ts_bind(struct agx_device *adev, struct agx_usage *usage, struct drm_file *file, u32 handle,
+		u64 offset, u64 range, struct agx_ts **out)
 {
-	struct agx_ts *ts = container_of(ref, struct agx_ts, ref);
+	int ret = agx_ts_try_bind(adev, usage, file, handle, offset, range, out);
+
+	if (ret != -ENOSPC)
+		return ret;
+	queue_work(adev->release_wq, &adev->ts_work);
+	flush_work(&adev->ts_work);
+	return agx_ts_try_bind(adev, usage, file, handle, offset, range, out);
+}
+
+static void agx_ts_free(struct agx_ts *ts)
+{
 	struct agx_device *adev = ts->adev;
 
 	mutex_lock(&adev->arena_lock);
@@ -123,8 +134,43 @@ static void agx_ts_release(struct kref *ref)
 	kfree(ts);
 }
 
+static void agx_ts_work(struct work_struct *work)
+{
+	struct agx_device *adev = container_of(work, struct agx_device, ts_work);
+	struct agx_ts *ts, *next;
+
+	llist_for_each_entry_safe(ts, next, llist_del_all(&adev->ts_dead), dead)
+		agx_ts_free(ts);
+}
+
+void agx_ts_init(struct agx_device *adev)
+{
+	init_llist_head(&adev->ts_dead);
+	INIT_WORK(&adev->ts_work, agx_ts_work);
+}
+
+static void agx_ts_release(struct kref *ref)
+{
+	agx_ts_free(container_of(ref, struct agx_ts, ref));
+}
+
+static void agx_ts_release_later(struct kref *ref)
+{
+	struct agx_ts *ts = container_of(ref, struct agx_ts, ref);
+	struct agx_device *adev = ts->adev;
+
+	llist_add(&ts->dead, &adev->ts_dead);
+	queue_work(adev->release_wq, &adev->ts_work);
+}
+
 void agx_ts_put(struct agx_ts *ts)
 {
 	if (ts)
 		kref_put(&ts->ref, agx_ts_release);
+}
+
+void agx_ts_put_later(struct agx_ts *ts)
+{
+	if (ts)
+		kref_put(&ts->ref, agx_ts_release_later);
 }

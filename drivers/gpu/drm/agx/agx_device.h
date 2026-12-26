@@ -149,6 +149,8 @@ struct agx_device {
 	struct mutex arena_lock;
 	__le64 *ttbs;
 	struct workqueue_struct *release_wq;
+	struct llist_head ts_dead;
+	struct work_struct ts_work;
 	struct mutex cdm_lock;
 	struct mutex render_lock;
 	struct mutex control_lock;

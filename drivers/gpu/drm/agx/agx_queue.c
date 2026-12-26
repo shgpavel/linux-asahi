@@ -2097,7 +2097,7 @@ static void agx_free_job(struct drm_sched_job *sj)
 		spin_unlock(&q->adev->flight_lock);
 	}
 	for (i = 0; i < ARRAY_SIZE(job->ts); i++)
-		agx_ts_put(job->ts[i]);
+		agx_ts_put_later(job->ts[i]);
 	if (job->done_init)
 		dma_fence_put(job->done);
 	else
@@ -2830,6 +2830,7 @@ int agx_uapi_queues_init(struct agx_device *adev)
 	adev->grow_wq = alloc_ordered_workqueue("agx-grow", WQ_HIGHPRI);
 	adev->release_wq = alloc_workqueue("agx-release", WQ_UNBOUND, WQ_UNBOUND_MAX_ACTIVE);
 	INIT_WORK(&adev->grow_work, agx_grow_work);
+	agx_ts_init(adev);
 	INIT_WORK(&adev->recovery_work, agx_recovery_work);
 	INIT_LIST_HEAD(&adev->parked);
 	INIT_LIST_HEAD(&adev->users);

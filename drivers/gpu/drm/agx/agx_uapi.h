@@ -150,6 +150,7 @@ struct agx_ts {
 	void *cpu;
 	u64 va;
 	u64 size;
+	struct llist_node dead;
 };
 
 struct agx_job {
@@ -230,5 +231,7 @@ int agx_queue_submit(struct agx_queue *q, struct drm_file *file, const void *cmd
 int agx_ts_bind(struct agx_device *adev, struct agx_usage *usage, struct drm_file *file, u32 handle,
 		u64 offset, u64 range, struct agx_ts **out);
 void agx_ts_put(struct agx_ts *ts);
+void agx_ts_put_later(struct agx_ts *ts);
+void agx_ts_init(struct agx_device *adev);
 
 #endif
