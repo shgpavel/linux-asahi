@@ -162,6 +162,8 @@ static int agx_probe(struct platform_device *pdev)
 	if (!boot_delay_ms)
 		return agx_boot(adev, stop);
 	adev->stop = stop;
+	if (!try_module_get(THIS_MODULE))
+		return -ENODEV;
 	INIT_DELAYED_WORK(&adev->boot_work, agx_boot_work);
 	schedule_delayed_work(&adev->boot_work, msecs_to_jiffies(boot_delay_ms));
 	return 0;
