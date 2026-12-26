@@ -2650,6 +2650,27 @@ static int agx_check_barriers(const struct agx_cmd *args, unsigned int n)
 	return 0;
 }
 
+static void agx_follow_own_jobs(struct agx_job **jobs, unsigned int n)
+{
+	struct drm_sched_fence *s;
+	unsigned long index;
+	struct dma_fence *f;
+	bool own = false;
+	unsigned int i, k;
+
+	xa_for_each(&jobs[0]->base.dependencies, index, f) {
+		s = to_drm_sched_fence(f);
+		own |= s && s->sched == &jobs[0]->q->sched;
+	}
+	for (i = 0; own && i < n; i++) {
+		for (k = 0; k < ARRAY_SIZE(jobs[i]->barrier); k++)
+			if (jobs[i]->barrier[k] == DRM_ASAHI_BARRIER_NONE)
+				jobs[i]->barrier[k] = 0;
+		if (jobs[i]->render)
+			jobs[i]->rargs.cmd.flags &= ~DRM_ASAHI_RENDER_VDM_BARRIER_FRAGMENT;
+	}
+}
+
 static int agx_submit(struct agx_queue *q, struct drm_file *file, const void *cmds, u32 size,
 		      const void *syncs, u32 in, u32 out)
 {
@@ -2745,6 +2766,7 @@ static int agx_submit(struct agx_queue *q, struct drm_file *file, const void *cm
 	ret = agx_check_barriers(args, n);
 	if (ret)
 		goto out_jobs;
+	agx_follow_own_jobs(jobs, n);
 	if (n > 1) {
 		fences = kmalloc_array(n, sizeof(*fences), GFP_KERNEL);
 		array = dma_fence_array_alloc(n);
