@@ -134,8 +134,7 @@ struct agx_queue {
 	wait_queue_head_t room;
 	struct agx_usage *usage;
 	u64 done_ns;
-	u64 fence_context;
-	u64 seqno;
+	u64 compute_context;
 	bool lost;
 	enum agx_trial trial;
 	u32 trial_gen;

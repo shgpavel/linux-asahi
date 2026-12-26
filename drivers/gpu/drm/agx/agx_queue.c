@@ -1942,7 +1942,7 @@ static struct dma_fence *agx_run_job(struct drm_sched_job *sj)
 	struct agx_device *adev = q->adev;
 	int error = sj->s_fence->finished.error;
 
-	dma_fence_init(job->done, &agx_fence_ops, NULL, q->fence_context, ++q->seqno);
+	dma_fence_init(job->done, &agx_fence_ops, NULL, dma_fence_context_alloc(1), 1);
 	job->done_init = true;
 	down_read(&adev->publish_sem);
 	if (!error && (READ_ONCE(adev->wedged) || READ_ONCE(adev->crashed)))
@@ -2224,7 +2224,7 @@ static struct agx_queue *agx_queue_new(struct agx_device *adev, struct agx_vm *v
 		goto err;
 	}
 	INIT_WORK(&q->release, agx_queue_release_work);
-	q->fence_context = dma_fence_context_alloc(1);
+	q->compute_context = dma_fence_context_alloc(1);
 	kref_get(&vm->ref);
 	q->vm = vm;
 	mutex_lock(&adev->queues_lock);
@@ -2761,6 +2761,8 @@ static int agx_submit(struct agx_queue *q, struct drm_file *file, const void *cm
 		agx_job_count(jobs[i]);
 		drm_sched_job_arm(&jobs[i]->base);
 		f = dma_fence_get(&jobs[i]->base.s_fence->finished);
+		if (!jobs[i]->render)
+			f->context = q->compute_context;
 		if (n == 1)
 			last = f;
 		else
