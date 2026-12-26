@@ -22,6 +22,19 @@ static void agx_ts_flush(void)
 	isb();
 }
 
+static int agx_ts_place(struct agx_device *adev, struct agx_usage *usage, struct agx_ts *ts, u64 range)
+{
+	u32 others = AGX_TIMESTAMP_SIZE / AGX_TIMESTAMP_SLICE - 1;
+	u64 start = 0, end = AGX_TIMESTAMP_SIZE;
+
+	if (usage->user) {
+		start = (__kuid_val(usage->user->uid) % others + 1) * AGX_TIMESTAMP_SLICE;
+		end = start + AGX_TIMESTAMP_SLICE;
+	}
+	return drm_mm_insert_node_in_range(&adev->ts_space, &ts->node, range, AGX_UAT_PAGE, 0,
+					   start, end, DRM_MM_INSERT_LOW);
+}
+
 static int agx_ts_try_bind(struct agx_device *adev, struct agx_usage *usage, struct drm_file *file,
 			   u32 handle, u64 offset, u64 range, struct agx_ts **out)
 {
@@ -63,8 +76,7 @@ static int agx_ts_try_bind(struct agx_device *adev, struct agx_usage *usage, str
 	ts->cpu = ts->map.vaddr + offset;
 
 	mutex_lock(&adev->arena_lock);
-	ret = drm_mm_insert_node_generic(&adev->ts_space, &ts->node, range, AGX_UAT_PAGE, 0,
-					 DRM_MM_INSERT_BEST);
+	ret = agx_ts_place(adev, usage, ts, range);
 	if (ret)
 		goto unlock;
 	ts->va = AGX_TIMESTAMP_BASE + ts->node.start;
