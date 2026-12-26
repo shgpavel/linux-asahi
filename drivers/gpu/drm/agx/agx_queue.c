@@ -2292,6 +2292,14 @@ void agx_queue_kill(struct agx_queue *q)
 	drm_sched_entity_kill(&q->entity);
 }
 
+static void agx_sched_fini(struct drm_gpu_scheduler *sched)
+{
+	drm_sched_wqueue_stop(sched);
+	cancel_delayed_work_sync(&sched->work_tdr);
+	synchronize_rcu_expedited();
+	drm_sched_fini(sched);
+}
+
 static void agx_queue_release_work(struct work_struct *work)
 {
 	struct agx_queue *q = container_of(work, struct agx_queue, release);
@@ -2311,7 +2319,7 @@ static void agx_queue_release_work(struct work_struct *work)
 	}
 	mutex_unlock(&q->submit_lock);
 
-	drm_sched_fini(&q->sched);
+	agx_sched_fini(&q->sched);
 	destroyed = agx_queue_leave(adev, q);
 	if (destroyed) {
 		unsigned int i;
