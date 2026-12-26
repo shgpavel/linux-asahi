@@ -97,6 +97,10 @@ struct agx_vm {
 	DECLARE_BITMAP(clients, AGX_CLIENT_SLOTS);
 	atomic_t busy;
 	wait_queue_head_t idle;
+	spinlock_t jobs_lock;
+	struct list_head jobs;
+	u64 job_seq;
+	wait_queue_head_t oldest;
 	struct work_struct topup;
 	struct work_struct reap;
 	struct delayed_work trim;
@@ -172,6 +176,8 @@ struct agx_job {
 	u64 published_ns;
 	u64 seen_ns;
 	u64 end_ns;
+	struct list_head vm_node;
+	u64 vm_seq;
 	bool counted;
 	bool done_init;
 	bool hung;

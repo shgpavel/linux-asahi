@@ -32,7 +32,7 @@ struct agx_alloc {
 struct agx_mapping {
 	struct list_head node;
 	struct drm_gem_object *obj;
-	struct dma_fence *closing;
+	u64 closing;
 	struct interval_tree_node range;
 	u64 va;
 	u64 size;
@@ -400,25 +400,36 @@ static void agx_vm_maps_put(struct agx_vm *vm, struct list_head *maps)
 	struct agx_mapping *m, *mt;
 
 	list_for_each_entry_safe(m, mt, maps, node) {
-		dma_fence_put(m->closing);
 		drm_gem_object_put(m->obj);
 		agx_mapping_free(vm, m);
 	}
 }
 
-static struct dma_fence *agx_vm_reap_closed(struct agx_vm *vm)
+static u64 agx_vm_oldest(struct agx_vm *vm)
+{
+	struct agx_job *job;
+	u64 seq;
+
+	spin_lock(&vm->jobs_lock);
+	job = list_first_entry_or_null(&vm->jobs, struct agx_job, vm_node);
+	seq = job ? job->vm_seq : U64_MAX;
+	spin_unlock(&vm->jobs_lock);
+	return seq;
+}
+
+static u64 agx_vm_reap_closed(struct agx_vm *vm)
 {
 	struct agx_mapping *m, *mt;
-	struct dma_fence *wait = NULL;
+	u64 oldest, wait = 0;
 	LIST_HEAD(gone);
 
 	mutex_lock(&vm->lock);
+	oldest = agx_vm_oldest(vm);
 	list_for_each_entry_safe(m, mt, &vm->maps, node) {
 		if (!m->closing)
 			continue;
-		if (!dma_fence_is_signaled(m->closing)) {
-			if (!wait)
-				wait = dma_fence_get(m->closing);
+		if (oldest < m->closing) {
+			wait = wait ? min(wait, m->closing) : m->closing;
 			continue;
 		}
 		if (!agx_space_unmap(&vm->low, m->va, m->size)) {
@@ -436,60 +447,29 @@ static struct dma_fence *agx_vm_reap_closed(struct agx_vm *vm)
 static void agx_vm_reap(struct work_struct *work)
 {
 	struct agx_vm *vm = container_of(work, struct agx_vm, reap);
-	struct dma_fence *wait;
+	u64 wait;
 
-	while ((wait = agx_vm_reap_closed(vm))) {
-		dma_fence_wait(wait, false);
-		dma_fence_put(wait);
-	}
+	while ((wait = agx_vm_reap_closed(vm)))
+		wait_event(vm->oldest, agx_vm_oldest(vm) >= wait);
 	agx_vm_put(vm);
-}
-
-static struct dma_fence *agx_vm_last(struct agx_vm *vm)
-{
-	struct dma_fence *all = dma_fence_get_stub(), *merged;
-	struct agx_device *adev = vm->adev;
-	struct agx_queue *q;
-	unsigned int i;
-
-	mutex_lock(&adev->queues_lock);
-	list_for_each_entry(q, &adev->queues, node) {
-		if (q->vm != vm)
-			continue;
-		mutex_lock(&q->submit_lock);
-		for (i = 0; all && i < ARRAY_SIZE(q->last); i++) {
-			if (!q->last[i])
-				continue;
-			merged = dma_fence_unwrap_merge(all, q->last[i]);
-			dma_fence_put(all);
-			all = merged;
-		}
-		mutex_unlock(&q->submit_lock);
-		if (!all)
-			break;
-	}
-	mutex_unlock(&adev->queues_lock);
-	return all;
 }
 
 void agx_vm_close(struct agx_vm *vm, struct drm_gem_object *obj)
 {
-	struct dma_fence *fence = agx_vm_last(vm), *wait;
 	struct agx_mapping *m;
+	u64 next;
 
-	if (!fence)
-		return;
 	mutex_lock(&vm->lock);
+	spin_lock(&vm->jobs_lock);
+	next = vm->job_seq + 1;
+	spin_unlock(&vm->jobs_lock);
 	list_for_each_entry(m, &vm->maps, node)
 		if (m->obj == obj && !m->closing)
-			m->closing = dma_fence_get(fence);
+			m->closing = next;
 	mutex_unlock(&vm->lock);
-	dma_fence_put(fence);
 
-	wait = agx_vm_reap_closed(vm);
-	if (!wait)
+	if (!agx_vm_reap_closed(vm))
 		return;
-	dma_fence_put(wait);
 	kref_get(&vm->ref);
 	if (!queue_work(system_dfl_wq, &vm->reap))
 		agx_vm_put(vm);
@@ -563,6 +543,9 @@ struct agx_vm *agx_vm_create(struct agx_device *adev, struct agx_usage *usage, u
 	INIT_LIST_HEAD(&vm->maps);
 	vm->tree = RB_ROOT_CACHED;
 	init_waitqueue_head(&vm->idle);
+	spin_lock_init(&vm->jobs_lock);
+	INIT_LIST_HEAD(&vm->jobs);
+	init_waitqueue_head(&vm->oldest);
 	INIT_WORK(&vm->topup, agx_vm_topup);
 	INIT_WORK(&vm->reap, agx_vm_reap);
 	INIT_DELAYED_WORK(&vm->trim, agx_vm_trim);
@@ -654,7 +637,7 @@ static int agx_vm_clear(struct agx_vm *vm, u64 addr, u64 end)
 		interval_tree_remove(range, &vm->tree);
 		if (va < addr && m_end > end) {
 			spare->obj = m->obj;
-			spare->closing = dma_fence_get(m->closing);
+			spare->closing = m->closing;
 			drm_gem_object_get(m->obj);
 			agx_mapping_place(vm, spare, end, m_end - end);
 			list_add(&spare->node, &vm->maps);

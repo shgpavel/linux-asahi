@@ -118,12 +118,33 @@ static void agx_vm_release_busy(struct agx_vm *vm)
 	}
 }
 
+static void agx_job_count(struct agx_job *job)
+{
+	struct agx_vm *vm = job->q->vm;
+
+	atomic_inc(&vm->busy);
+	job->counted = true;
+	spin_lock(&vm->jobs_lock);
+	job->vm_seq = ++vm->job_seq;
+	list_add_tail(&job->vm_node, &vm->jobs);
+	spin_unlock(&vm->jobs_lock);
+}
+
 static void agx_job_uncount(struct agx_job *job)
 {
+	struct agx_vm *vm = job->q->vm;
+	bool oldest;
+
 	if (!job->counted)
 		return;
 	job->counted = false;
-	agx_vm_release_busy(job->q->vm);
+	spin_lock(&vm->jobs_lock);
+	oldest = list_is_first(&job->vm_node, &vm->jobs);
+	list_del(&job->vm_node);
+	spin_unlock(&vm->jobs_lock);
+	if (oldest)
+		wake_up_all(&vm->oldest);
+	agx_vm_release_busy(vm);
 }
 
 static void agx_flight_note(struct agx_device *adev)
@@ -2737,8 +2758,7 @@ static int agx_submit(struct agx_queue *q, struct drm_file *file, const void *cm
 	for (i = 0; i < n; i++) {
 		struct dma_fence *f;
 
-		atomic_inc(&q->vm->busy);
-		jobs[i]->counted = true;
+		agx_job_count(jobs[i]);
 		drm_sched_job_arm(&jobs[i]->base);
 		f = dma_fence_get(&jobs[i]->base.s_fence->finished);
 		if (n == 1)
