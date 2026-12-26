@@ -16,6 +16,8 @@
 #define AGX_QUEUES_PER_USER	768
 #define AGX_STAMPS_PER_FILE	SZ_8M
 #define AGX_STAMPS_PER_USER	(48ULL * SZ_1M)
+#define AGX_STAMP_COUNT_PER_FILE	4096
+#define AGX_STAMP_COUNT_PER_USER	16384
 #define AGX_KEEP_FREE		16
 
 static u64 agx_limit(enum agx_res r, bool user)
@@ -29,6 +31,8 @@ static u64 agx_limit(enum agx_res r, bool user)
 		return user ? AGX_QUEUES_PER_USER : AGX_QUEUES_PER_FILE;
 	case AGX_RES_STAMPS:
 		return user ? AGX_STAMPS_PER_USER : AGX_STAMPS_PER_FILE;
+	case AGX_RES_STAMP_COUNT:
+		return user ? AGX_STAMP_COUNT_PER_USER : AGX_STAMP_COUNT_PER_FILE;
 	case AGX_RES_MEMORY:
 		return user ? ram / 2 : ram / 4;
 	case AGX_RES_TOTAL:
