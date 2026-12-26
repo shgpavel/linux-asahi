@@ -396,6 +396,8 @@ EXPORT_SYMBOL(drm_sched_entity_flush);
  */
 void drm_sched_entity_fini(struct drm_sched_entity *entity)
 {
+	struct dma_fence *dependency;
+
 	/*
 	 * If consumption of existing jobs wasn't completed forcefully remove
 	 * them. Also makes sure that the scheduler won't touch this entity any
@@ -403,10 +405,17 @@ void drm_sched_entity_fini(struct drm_sched_entity *entity)
 	 */
 	drm_sched_entity_kill(entity);
 
-	if (entity->dependency) {
-		dma_fence_remove_callback(entity->dependency, &entity->cb);
-		dma_fence_put(entity->dependency);
-		entity->dependency = NULL;
+	rcu_read_lock();
+	dependency = READ_ONCE(entity->dependency);
+	if (dependency)
+		dependency = dma_fence_get_rcu(dependency);
+	rcu_read_unlock();
+	if (dependency) {
+		if (dma_fence_remove_callback(dependency, &entity->cb)) {
+			entity->dependency = NULL;
+			dma_fence_put(dependency);
+		}
+		dma_fence_put(dependency);
 	}
 
 	dma_fence_put(entity->last_scheduled);
