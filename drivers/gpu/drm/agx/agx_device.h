@@ -150,6 +150,7 @@ struct agx_device {
 	__le64 *ttbs;
 	struct workqueue_struct *release_wq;
 	struct llist_head ts_dead;
+	struct llist_head ts_unmapped;
 	struct work_struct ts_work;
 	struct mutex cdm_lock;
 	struct mutex render_lock;

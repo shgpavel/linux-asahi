@@ -46,10 +46,13 @@ static int agx_ts_try_bind(struct agx_device *adev, struct agx_usage *usage, str
 	ret = agx_charge(usage, AGX_RES_STAMPS, range);
 	if (ret)
 		goto put;
+	ret = agx_charge(usage, AGX_RES_MEMORY, sizeof(*ts));
+	if (ret)
+		goto uncharge;
 	ts = kzalloc(sizeof(*ts), GFP_KERNEL_ACCOUNT);
 	if (!ts) {
 		ret = -ENOMEM;
-		goto uncharge;
+		goto uncharge_ts;
 	}
 	ret = drm_gem_vmap(obj, &ts->map);
 	if (ret)
@@ -99,11 +102,66 @@ unlock:
 	drm_gem_vunmap(obj, &ts->map);
 free:
 	kfree(ts);
+uncharge_ts:
+	agx_uncharge(usage, AGX_RES_MEMORY, sizeof(*ts));
 uncharge:
 	agx_uncharge(usage, AGX_RES_STAMPS, range);
 put:
 	drm_gem_object_put(obj);
 	return ret;
+}
+
+static void agx_ts_unmap(struct agx_ts *ts)
+{
+	struct agx_device *adev = ts->adev;
+
+	lockdep_assert_held(&adev->arena_lock);
+	agx_space_unmap(&adev->fw_space, ts->va, ts->size);
+	agx_uat_flush_global(ts->va, ts->size);
+	drm_mm_remove_node(&ts->node);
+	agx_uncharge(ts->usage, AGX_RES_STAMPS, ts->size);
+}
+
+static void agx_ts_free(struct agx_ts *ts)
+{
+	drm_gem_vunmap(ts->obj, &ts->map);
+	drm_gem_object_put(ts->obj);
+	agx_uncharge(ts->usage, AGX_RES_MEMORY, sizeof(*ts));
+	agx_usage_put(ts->usage);
+	kfree(ts);
+}
+
+static void agx_ts_reclaim(struct agx_device *adev)
+{
+	struct llist_node *dead;
+	struct agx_ts *ts, *next;
+
+	mutex_lock(&adev->arena_lock);
+	dead = llist_del_all(&adev->ts_dead);
+	llist_for_each_entry(ts, dead, dead)
+		agx_ts_unmap(ts);
+	mutex_unlock(&adev->arena_lock);
+	llist_for_each_entry_safe(ts, next, dead, dead)
+		llist_add(&ts->dead, &adev->ts_unmapped);
+	if (dead)
+		queue_work(adev->release_wq, &adev->ts_work);
+}
+
+static void agx_ts_work(struct work_struct *work)
+{
+	struct agx_device *adev = container_of(work, struct agx_device, ts_work);
+	struct agx_ts *ts, *next;
+
+	agx_ts_reclaim(adev);
+	llist_for_each_entry_safe(ts, next, llist_del_all(&adev->ts_unmapped), dead)
+		agx_ts_free(ts);
+}
+
+void agx_ts_init(struct agx_device *adev)
+{
+	init_llist_head(&adev->ts_dead);
+	init_llist_head(&adev->ts_unmapped);
+	INIT_WORK(&adev->ts_work, agx_ts_work);
 }
 
 int agx_ts_bind(struct agx_device *adev, struct agx_usage *usage, struct drm_file *file, u32 handle,
@@ -113,45 +171,18 @@ int agx_ts_bind(struct agx_device *adev, struct agx_usage *usage, struct drm_fil
 
 	if (ret != -ENOSPC)
 		return ret;
-	queue_work(adev->release_wq, &adev->ts_work);
-	flush_work(&adev->ts_work);
+	agx_ts_reclaim(adev);
 	return agx_ts_try_bind(adev, usage, file, handle, offset, range, out);
-}
-
-static void agx_ts_free(struct agx_ts *ts)
-{
-	struct agx_device *adev = ts->adev;
-
-	mutex_lock(&adev->arena_lock);
-	agx_space_unmap(&adev->fw_space, ts->va, ts->size);
-	agx_uat_flush_global(ts->va, ts->size);
-	drm_mm_remove_node(&ts->node);
-	mutex_unlock(&adev->arena_lock);
-	drm_gem_vunmap(ts->obj, &ts->map);
-	drm_gem_object_put(ts->obj);
-	agx_uncharge(ts->usage, AGX_RES_STAMPS, ts->size);
-	agx_usage_put(ts->usage);
-	kfree(ts);
-}
-
-static void agx_ts_work(struct work_struct *work)
-{
-	struct agx_device *adev = container_of(work, struct agx_device, ts_work);
-	struct agx_ts *ts, *next;
-
-	llist_for_each_entry_safe(ts, next, llist_del_all(&adev->ts_dead), dead)
-		agx_ts_free(ts);
-}
-
-void agx_ts_init(struct agx_device *adev)
-{
-	init_llist_head(&adev->ts_dead);
-	INIT_WORK(&adev->ts_work, agx_ts_work);
 }
 
 static void agx_ts_release(struct kref *ref)
 {
-	agx_ts_free(container_of(ref, struct agx_ts, ref));
+	struct agx_ts *ts = container_of(ref, struct agx_ts, ref);
+
+	mutex_lock(&ts->adev->arena_lock);
+	agx_ts_unmap(ts);
+	mutex_unlock(&ts->adev->arena_lock);
+	agx_ts_free(ts);
 }
 
 static void agx_ts_release_later(struct kref *ref)
