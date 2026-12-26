@@ -11,7 +11,7 @@
 #include "agx_uapi.h"
 
 #define AGX_SPACES_PER_FILE	16
-#define AGX_SPACES_PER_USER	54
+#define AGX_SPACES_PER_USER	40
 #define AGX_QUEUES_PER_FILE	256
 #define AGX_QUEUES_PER_USER	768
 #define AGX_STAMPS_PER_FILE	SZ_8M
